@@ -102,8 +102,35 @@ bool(" ")       # True  ← 空白 1 文字も truthy
 
 ### 制御構文
 
+プログラムの流れを制御する構文は、大きく次の 3 種類に分けられる。
+
+| 種類 | 構文 |
+| --- | --- |
+| 条件分岐 | `if` / `elif` / `else`、`match` (3.10+) |
+| 繰り返し | `for`、`while` |
+| ループの制御 | `break`、`continue`、`pass`、ループの `else` |
+
+例外処理 (`try`) は [エラーハンドリング](#error-handling)、`with` 文は [with文とコンテキストマネージャ](#with) を参照。
+
+#### ブロックとインデント
+
+Python は `{}` ではなく、**コロン `:` とインデント** でブロックを表す。
+
 ```python
-# if
+if x > 0:
+    print("正")          # この 2 行が if のブロック
+    print("続き")
+print("常に実行される")   # インデントが戻ったので、ブロックの外
+```
+
+- 同じブロックの中は、インデントの幅を揃える。慣例は **半角スペース 4 つ**
+- タブとスペースを混在させると `TabError` になりやすい
+- ブロックの中には **最低 1 文が必要**。何も書かないと `IndentationError` になる。何もしたくないときは `pass` (または `...`) を置く
+- `if x: print(x)` のように 1 行で書くこともできるが、読みにくくなるので通常は避ける
+
+#### if 文
+
+```python
 if x > 0:
     print("正")
 elif x == 0:
@@ -112,30 +139,415 @@ else:
     print("負")
 ```
 
+- 条件を **上から順に** 評価し、**最初に真になったブロックだけ** を実行する (それ以降の条件は評価されない)
+- `elif` はいくつでも書ける。`else` は省略でき、書くなら最後に 1 つだけ
+- 条件には **どんな値でも書ける**。前述の truthy / falsy で評価される
+
 ```python
-# for / while
-for i in range(3):          # 0, 1, 2
-    print(i)
+items = []
+if items:            # 空でなければ真
+    print("要素あり")
+if not items:        # 空なら真
+    print("空")
 
-for i, v in enumerate(["a", "b"], start=1):
-    print(i, v)             # 1 a / 2 b
+name = ""
+if not name:
+    print("名前が未入力")
+```
 
+##### `if x:` と `if x is not None:` の違い
+
+`if not x:` は `None` だけでなく、`0` や `""` や `[]` も弾く。「`None` かどうか」だけを調べたいときは `is None` を使う。
+
+```python
+def show_bad(count=None):
+    if not count:             # 0 も「未指定」扱いになってしまう
+        print("未指定")
+
+def show_good(count=None):
+    if count is None:         # None のときだけ
+        print("未指定")
+
+show_bad(0)     # 未指定 ← 0 は指定されているのに
+show_good(0)    # (何も表示されない)
+```
+
+##### 条件の書き方
+
+```python
+if 0 <= x < 10:                                  # 連鎖比較
+    ...
+if age >= 18 and has_id:                         # and / or / not
+    ...
+if ch in "aeiou":                                # メンバーシップ
+    ...
+if name is not None and name.startswith("A"):    # 短絡評価
+    ...
+```
+
+`and` / `or` は **短絡評価** をする。`A and B` は A が偽なら B を評価しないので、上の例では `name` が `None` のときに `name.startswith()` が呼ばれず、`AttributeError` を避けられる。
+
+##### ネストを減らす (ガード節)
+
+条件を満たさないものを **先に弾いて早めに return** すると、ネストが浅くなって読みやすい。
+
+```python
+# ネストが深くなる書き方
+def process(user):
+    if user is not None:
+        if user.is_active:
+            if user.has_permission:
+                return do_something(user)
+    return None
+
+# ガード節: 条件を満たさないものを先に弾く
+def process(user):
+    if user is None:
+        return None
+    if not user.is_active:
+        return None
+    if not user.has_permission:
+        return None
+    return do_something(user)
+```
+
+##### 長い elif は辞書で置き換えられる
+
+```python
+ops = {
+    "+": lambda a, b: a + b,
+    "-": lambda a, b: a - b,
+    "*": lambda a, b: a * b,
+}
+
+func = ops.get(op)
+if func is None:
+    raise ValueError(f"未対応の演算子: {op}")
+print(func(3, 2))
+```
+
+値を 1 行で選ぶだけなら、[条件式 (三項演算子)](#operator) が使える。
+
+```python
+label = "正" if x > 0 else "非正"
+```
+
+<pre><code class="caution">if x == 1 or 2:        # 常に真。(x == 1) or 2 と解釈され、2 は truthy
+if x == 1 or x == 2:   # 正しい書き方
+if x in (1, 2):        # こちらの方が簡潔
+
+if x == True:          # 非推奨
+if x:                  # これでよい
+
+if x = 1:              # SyntaxError (比較は == 。代入式は := )</code></pre>
+
+#### for 文
+
+**イテラブルから要素を 1 つずつ取り出して、ブロックを繰り返す。**<br>
+C 言語のような `for (i = 0; i < n; i++)` の形はない。
+
+```python
+for ch in "abc":
+    print(ch)            # a / b / c
+
+for x in [10, 20, 30]:
+    print(x)             # 10 / 20 / 30
+
+for key in {"a": 1, "b": 2}:
+    print(key)           # a / b ← 辞書はキーを取り出す
+```
+
+`list` `tuple` `str` `dict` `set` `range`、ファイルオブジェクト、ジェネレータなど、**イテラブルなら何でも** 回せる。
+
+##### range
+
+指定した回数だけ繰り返したいときは `range` を使う。
+
+| 書き方 | 生成される値 |
+| --- | --- |
+| `range(5)` | 0, 1, 2, 3, 4 |
+| `range(2, 5)` | 2, 3, 4 |
+| `range(0, 10, 3)` | 0, 3, 6, 9 |
+| `range(5, 0, -1)` | 5, 4, 3, 2, 1 |
+| `range(0)` | (空) |
+
+- **終了値は含まれない**
+- 引数は整数のみ。`range(0.5)` は `TypeError` (小数刻みは `while` や NumPy を使う)
+- 値は必要になったときに作られるので、大きな範囲でもメモリを消費しない
+
+```python
+r = range(10 ** 9)   # メモリはほとんど使わない
+len(r)               # 1000000000
+r[5]                 # 5
+999 in r             # True (高速)
+```
+
+##### インデックスと値を同時に取り出す (enumerate)
+
+```python
+names = ["a", "b", "c"]
+
+for i in range(len(names)):          # 非推奨
+    print(i, names[i])
+
+for i, name in enumerate(names):     # 推奨
+    print(i, name)                   # 0 a / 1 b / 2 c
+
+for i, name in enumerate(names, start=1):
+    print(i, name)                   # 1 a / 2 b / 3 c
+```
+
+##### 複数のイテラブルを同時に回す (zip)
+
+```python
+names = ["a", "b", "c"]
+ages = [10, 20, 30]
+
+for name, age in zip(names, ages):
+    print(name, age)                 # a 10 / b 20 / c 30
+```
+
+長さが違うと **短い方に合わせて** 終了する。長さが違うときにエラーにしたいなら `strict=True` (3.10+)。
+
+##### 逆順・ソート順で回す
+
+```python
+for x in reversed([1, 2, 3]):        # 3, 2, 1 (元のリストは変わらない)
+    print(x)
+
+for x in sorted({3, 1, 2}):          # 1, 2, 3
+    print(x)
+
+for w in sorted(["bb", "a", "ccc"], key=len, reverse=True):
+    print(w)                         # ccc / bb / a
+```
+
+##### 辞書を回す
+
+```python
+d = {"a": 1, "b": 2}
+
+for k in d:                  # キー (d.keys() と同じ)
+    print(k)
+
+for v in d.values():         # 値
+    print(v)
+
+for k, v in d.items():       # キーと値
+    print(k, v)
+```
+
+##### アンパックしながら回す
+
+```python
+for x, y in [(1, 2), (3, 4)]:
+    print(x + y)                      # 3 / 7
+
+for i, (a, b) in enumerate([(1, 2), (3, 4)]):
+    print(i, a, b)                    # 0 1 2 / 1 3 4
+
+for first, *rest in [[1, 2, 3], [4, 5]]:
+    print(first, rest)                # 1 [2, 3] / 4 [5]
+```
+
+##### ループ変数はループの後も残る
+
+`for` は新しいスコープを作らない。ループ変数は、ループが終わった後も残る。
+
+```python
+for i in range(3):
+    pass
+print(i)   # 2 ← 残っている
+
+for j in []:
+    pass
+print(j)   # NameError (一度も代入されなかった)
+```
+
+##### for は内部で何をしているか
+
+`for` は、イテラブルから `iter()` でイテレータを作り、`next()` を呼び続け、`StopIteration` が起きたら終了する。
+
+```python
+for x in iterable:
+    print(x)
+
+# おおよそ次と同じ
+it = iter(iterable)
+while True:
+    try:
+        x = next(it)
+    except StopIteration:
+        break
+    print(x)
+```
+
+詳しくは [イテレータとジェネレータ](#iterator) を参照。
+
+##### ループ中にコレクションを変更しない
+
+```python
+nums = [2, 4, 6, 8]
+for n in nums:
+    if n % 2 == 0:
+        nums.remove(n)
+print(nums)    # [4, 8] ← 偶数を全部消したいのに残る
+```
+
+要素を消すたびに後ろの要素が前に詰まり、次の要素を **飛ばしてしまう** ため。
+
+```python
+nums = [n for n in nums if n % 2 != 0]   # 内包表記で作り直す (推奨)
+
+for n in nums[:]:                        # コピーを回して、元を変更する
+    if n % 2 == 0:
+        nums.remove(n)
+```
+
+辞書も同様で、ループ中にキーを追加・削除すると `RuntimeError: dictionary changed size during iteration` になる。`list(d)` でコピーしてから回す。
+
+<pre><code class="caution">funcs = [lambda: i for i in range(3)]
+[f() for f in funcs]       # [2, 2, 2] ← 呼び出した時点の i を見るため
+
+funcs = [lambda i=i: i for i in range(3)]
+[f() for f in funcs]       # [0, 1, 2] (デフォルト引数で、その時点の値を固定)</code></pre>
+
+#### while 文
+
+**条件が真の間、ブロックを繰り返す。**
+
+```python
 n = 3
 while n > 0:
+    print(n)      # 3 / 2 / 1
     n -= 1
 ```
 
+ループの中で条件に関わる値を変えないと **無限ループ** になる。止めるときは `Ctrl + C` (`KeyboardInterrupt`)。
+
+##### `while True` と break
+
+Python には do-while がない。「少なくとも 1 回は実行したい」ときや、終了条件がループの途中で決まるときは、`while True` と `break` を組み合わせる。
+
 ```python
-# break / continue / pass
+while True:
+    line = input("> ")
+    if line == "quit":
+        break
+    print(line)
+```
+
+##### 代入式との組み合わせ
+
+代入式 `:=` (3.8+) を使うと、「値を読む → 判定する」を 1 つにまとめられる。
+
+```python
+while (line := input("> ")) != "quit":
+    print(line)
+
+with open("data.bin", "rb") as f:
+    while chunk := f.read(4096):      # 空 (b"") になるまで読む
+        process(chunk)
+```
+
+##### for と while の使い分け
+
+| 状況 | 使う構文 |
+| --- | --- |
+| 要素ごと、決まった回数の繰り返し | `for` |
+| 終了条件が状態しだい (入力待ち、リトライなど) | `while` |
+
+#### break / continue / pass
+
+```python
 for i in range(10):
     if i == 3:
         continue    # 次の周回へ
     if i == 6:
         break       # ループを抜ける
-    pass            # 何もしない (構文上、文が必要な場所に置く)
+    print(i)        # 0 1 2 4 5
 ```
 
-`for` / `while` には `else` を付けられる。**break されずにループが終了したとき**に実行される。
+##### break は一番内側のループだけを抜ける
+
+```python
+for i in range(3):
+    for j in range(3):
+        if j == 1:
+            break           # 内側の for だけを抜ける
+        print(i, j)         # 0 0 / 1 0 / 2 0
+```
+
+二重ループを **一度に抜けたい** ときの方法は次の通り。
+
+```python
+# ① 関数にして return する (読みやすく、いちばん無難)
+def find(matrix, target):
+    for i, row in enumerate(matrix):
+        for j, v in enumerate(row):
+            if v == target:
+                return i, j
+    return None
+
+# ② itertools.product で 1 重のループにする
+from itertools import product
+
+for i, j in product(range(3), range(3)):
+    if i * j == 2:
+        break
+
+# ③ for-else を使う
+for i in range(3):
+    for j in range(3):
+        if i * j == 2:
+            break
+    else:
+        continue    # 内側が break されなかったら、次の i へ
+    break           # 内側が break されたら、外側も抜ける
+```
+
+##### continue でネストを浅くする
+
+```python
+for line in lines:
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue            # 空行とコメントは飛ばす
+    process(line)
+```
+
+##### pass
+
+何もしない文。**構文上、文が必要な場所** に置く。
+
+```python
+class MyError(Exception):
+    pass                    # 中身のないクラス
+
+def todo():
+    pass                    # 後で書く (... でもよい)
+
+try:
+    risky()
+except KeyError:
+    pass                    # 例外を無視する
+```
+
+<pre><code class="caution">pass は「何もしないで次の文へ進む」だけで、continue のように周回を飛ばさない。
+
+for i in range(3):
+    if i == 1:
+        pass         # 何もしない → 下の print は実行される
+    print(i)         # 0 1 2
+
+for i in range(3):
+    if i == 1:
+        continue     # 下の print を飛ばす
+    print(i)         # 0 2</code></pre>
+
+#### ループの else
+
+`for` / `while` には `else` を付けられる。**break されずにループが最後まで終了したとき** に実行される。
 
 ```python
 for x in [1, 3, 5]:
@@ -146,27 +558,254 @@ else:
     print("偶数なし")   # break されなかったので実行される
 ```
 
-#### match 文 (3.10+)
+実行されるかどうかは、次の通り。
+
+| ループの終わり方 | `else` |
+| --- | --- |
+| 最後まで回った (イテラブルを使い切った / 条件が偽になった) | 実行される |
+| 最初から空のイテラブル / 条件が偽 | 実行される |
+| `break` で抜けた | 実行されない |
+| `return` や例外でループごと抜けた | 実行されない |
+| `continue` を使った | 影響しない |
 
 ```python
-def handle(cmd):
-    match cmd:
-        case "start":
-            return "開始"
-        case "stop" | "quit":          # 複数パターン (OR)
-            return "停止"
-        case [x, y]:                   # 2要素のシーケンス
-            return f"座標 {x}, {y}"
-        case {"type": "user", "name": name}:   # 辞書
-            return f"user: {name}"
-        case int(n) if n > 0:          # 型 + ガード条件
-            return f"正の整数 {n}"
-        case _:                        # どれにもマッチしない場合
-            return "不明"
+n = 0
+while n < 3:
+    n += 1
+else:
+    print("正常終了")    # while でも同じ
+```
+
+##### 使いどころ: 探して見つからなかったとき
+
+```python
+# 素数を表示する (2 〜 19)
+for p in range(2, 20):
+    for d in range(2, p):
+        if p % d == 0:
+            break               # 割り切れた → 素数ではない
+    else:
+        print(p, end=" ")       # 割り切れなかった → 素数
+# 2 3 5 7 11 13 17 19
+```
+
+フラグ変数を使った書き方と同じ意味になる。
+
+```python
+# フラグ変数を使う書き方
+found = False
+for x in items:
+    if cond(x):
+        found = True
+        break
+if not found:
+    print("見つからなかった")
+
+# for-else で書く
+for x in items:
+    if cond(x):
+        break
+else:
+    print("見つからなかった")
+```
+
+<pre><code class="tips">for-else は else が「if の else」に見えて紛らわしい。「break されなかったら」と読み替える。
+分かりにくいときは、関数にして return する書き方や、any() / next() でも書ける。
+
+any(x % 2 == 0 for x in nums)                   # 偶数が 1 つでもあるか
+next((x for x in nums if x % 2 == 0), None)     # 最初の偶数 (なければ None)</code></pre>
+
+#### match 文 (3.10+)
+
+**構造的パターンマッチング。** 値が等しいかだけでなく、**データの形 (構造)** で分岐し、中身を変数に取り出せる。
+
+```python
+def http_message(status):
+    match status:
+        case 200:
+            return "OK"
+        case 301 | 302:             # 複数パターン (OR)
+            return "リダイレクト"
+        case 404:
+            return "Not Found"
+        case _:                     # どれにもマッチしない場合
+            return "その他"
+```
+
+- 上から順に調べ、**最初にマッチした `case` のブロックだけ** を実行する。他の言語の `switch` のような fall through はなく、`break` も不要
+- どれにもマッチしないと **何も起こらない** (エラーにはならない)
+- `_` は **ワイルドカード** で、何にでもマッチして何も束縛しない
+- `match` と `case` は **ソフトキーワード**。変数名として使っていても動く
+
+##### パターンの種類
+
+| パターン | 例 | マッチする条件 |
+| --- | --- | --- |
+| リテラル | `case 200:` `case "start":` | 値が等しい。`None` `True` `False` は `is` で比較される |
+| OR | `case 301 \| 302:` | どれか 1 つにマッチ |
+| ワイルドカード | `case _:` | 何にでもマッチ |
+| キャプチャ | `case x:` | 何にでもマッチして、`x` に代入される |
+| 値 | `case Color.RED:` | ドット付きの名前は、`==` で比較される |
+| シーケンス | `case [x, y]:` `case [first, *rest]:` | 要素数と形が合う (`list` `tuple` など) |
+| マッピング | `case {"type": "user", "name": n}:` | キーが存在し、値がマッチする |
+| クラス | `case Point(x=0, y=0):` | `isinstance` で型を調べ、属性にマッチさせる |
+| as | `case [1, 2] as pair:` | マッチした全体を名前に束縛する |
+| ガード | `case n if n > 0:` | 追加の条件 |
+
+##### シーケンスパターン
+
+```python
+def describe(seq):
+    match seq:
+        case []:
+            return "空"
+        case [x]:
+            return f"1 要素: {x}"
+        case [first, *rest]:
+            return f"先頭 {first}, 残り {rest}"
+
+describe([])          # '空'
+describe([1])         # '1 要素: 1'
+describe([1, 2, 3])   # '先頭 1, 残り [2, 3]'
+```
+
+- `[x, y]` と `(x, y)` は同じ意味で、`list` と `tuple` は区別されない
+- **`str` `bytes` `bytearray` はシーケンスパターンにマッチしない** (`"ab"` は `[a, b]` にならない)
+- 要素数が合わなければマッチしない
+
+コマンドの解析に使う例。
+
+```python
+def run(command):
+    match command.split():
+        case ["quit"]:
+            return "終了"
+        case ["go", direction]:
+            return f"{direction} へ移動"
+        case ["pick", "up", *items]:
+            return f"拾う: {items}"
+        case _:
+            return "不明なコマンド"
+
+run("go north")       # 'north へ移動'
+run("pick up a b")    # "拾う: ['a', 'b']"
+```
+
+##### マッピングパターン
+
+辞書のような構造 (JSON など) の分岐に向いている。**パターンに書いていない余分なキーは無視される**。残りを受け取るときは `**rest`。
+
+```python
+def handle(event):
+    match event:
+        case {"type": "click", "pos": (x, y)}:
+            return f"click {x}, {y}"
+        case {"type": "key", "key": k, **rest}:
+            return f"key {k} (他: {rest})"
+        case _:
+            return "unknown"
+
+handle({"type": "click", "pos": (1, 2)})             # 'click 1, 2'
+handle({"type": "key", "key": "a", "shift": True})   # "key a (他: {'shift': True})"
+```
+
+##### クラスパターン
+
+```python
+from dataclasses import dataclass
+
+@dataclass
+class Point:
+    x: int
+    y: int
+
+def where(p):
+    match p:
+        case Point(x=0, y=0):
+            return "原点"
+        case Point(x=0, y=y):
+            return f"y 軸上 (y={y})"
+        case Point(x, y) if x == y:     # 位置引数 + ガード
+            return "対角線上"
+        case Point():                   # 型だけ調べる
+            return "その他の点"
+        case _:
+            return "Point ではない"
+```
+
+- `Point(x=0, y=0)` は「`Point` のインスタンスで、`x` が `0`、`y` が `0`」の意味
+- `Point(x, y)` のように **位置引数** で書けるのは、クラスに `__match_args__` があるとき (`dataclass` は自動で作る)
+- `int(n)` `str() as s` のように、組み込み型も使える
+
+##### ガード・as・OR の組み合わせ
+
+```python
+def classify(value):
+    match value:
+        case int() | float() as num if num < 0:
+            return f"負の数 {num}"
+        case int() | float():
+            return "数値"
+        case str(s):
+            return f"文字列 {s}"
+        case [x, 0] | [0, x]:           # どちらでも x が束縛される
+            return f"片方が 0: {x}"
+        case _:
+            return "その他"
+
+classify(-1.5)      # '負の数 -1.5'
+classify(10)        # '数値'
+classify("hi")      # '文字列 hi'
+classify([3, 0])    # '片方が 0: 3'
+```
+
+OR パターンでは、**どの選択肢でも同じ名前を束縛** する必要がある。
+
+##### 定数・Enum との比較
+
+```python
+from enum import Enum
+
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+def name(c):
+    match c:
+        case Color.RED:        # ドット付きなので、値として比較される
+            return "赤"
+        case Color.GREEN:
+            return "緑"
 ```
 
 <pre><code class="caution">case の直後に書いた単独の名前 (case x:) は「比較」ではなく「キャプチャ(代入)」になる。
-定数と比較したいときは Color.RED のようにドット付きで書く。</code></pre>
+定数と比較したいときは Color.RED のようにドット付きで書く。
+
+case x: や case _: のように必ずマッチするパターンは、最後にしか置けない。
+後ろに case があると SyntaxError になる。</code></pre>
+
+##### if / elif と match の使い分け
+
+| 状況 | 使う構文 |
+| --- | --- |
+| 条件が大小比較や複合条件 | `if` / `elif` |
+| 単純な値の対応づけ | `if` / `elif` や辞書 |
+| データの **形** で分岐し、中身も取り出したい | `match` |
+| Python 3.9 以前でも動かしたい | `if` / `elif` (`match` は使えない) |
+
+#### まとめ
+
+| やりたいこと | 書き方 |
+| --- | --- |
+| 条件で分岐する | `if` / `elif` / `else` |
+| 値を 1 行で選ぶ | 条件式 `A if 条件 else B` |
+| データの形で分岐し、中身を取り出す | `match` |
+| 要素ごと、決まった回数だけ繰り返す | `for` |
+| 条件が真の間、繰り返す | `while` |
+| ループを途中で抜ける | `break` |
+| 今回の周回だけ飛ばす | `continue` |
+| 何もしない | `pass` |
+| 「見つからなかった」ときの処理 | ループの `else` |
 
 
 ### shebang(シェバン)
