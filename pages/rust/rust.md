@@ -306,6 +306,110 @@ src/
 
 どちらの書き方でも同じ module 構造になる。現在は `search.rs` と `search/` を並べる形が主流で、ファイル名だけでどの module か分かりやすい。
 
+### module ツリーの全体像
+
+module は、crate root を根とした木構造になる。木は `mod` 宣言をたどって作られるもので、ディレクトリの構造がそのまま木になるわけではない。
+
+```text
+src/
+├─ lib.rs
+├─ config.rs
+├─ search.rs
+├─ search/
+│   ├─ file.rs
+│   └─ text.rs
+└─ util.rs
+```
+
+```rust
+// lib.rs
+mod config;
+mod search;
+pub mod util;
+```
+
+```rust
+// search.rs
+mod file;
+mod text;
+```
+
+これで module ツリーは次のようになる。
+
+```text
+crate                  ← lib.rs (crate root)
+├─ config
+├─ search
+│   ├─ file
+│   └─ text
+└─ util
+```
+
+木の上の位置が、そのまま module のパスになる。
+
+| module | パス |
+| --- | --- |
+| crate root | `crate` |
+| config | `crate::config` |
+| search | `crate::search` |
+| file | `crate::search::file` |
+| text | `crate::search::text` |
+| util | `crate::util` |
+
+親は必ず1つで、子はいくつでも持てる。同じ親を持つ module (`file` と `text`) を兄弟と呼ぶ。
+
+### mod 宣言とファイルの対応
+
+`mod x;` と書くと、コンパイラは、宣言を書いたファイルの場所から決まる位置で `x` の本体を探す。
+
+| `mod x;` を書いた場所 | 探されるファイル |
+| --- | --- |
+| `lib.rs` / `main.rs` (crate root) | `src/x.rs` または `src/x/mod.rs` |
+| `src/a.rs` | `src/a/x.rs` または `src/a/x/mod.rs` |
+| `src/a/mod.rs` | `src/a/x.rs` または `src/a/x/mod.rs` |
+
+「子 module のファイルは、親 module と同じ名前のディレクトリの下に置く」と覚えるとよい。crate root だけは、`lib.rs` が `src/` 直下にあるので、子も `src/` 直下に置く。
+
+- `x.rs` と `x/mod.rs` が両方あるとエラー (E0761) になる
+- どちらもないとエラー (E0583: file not found for module) になる
+
+### インライン module
+
+ファイルを分けずに、`{ }` で本体を直接書くこともできる。
+
+```rust
+// lib.rs
+mod config {
+    pub struct Config {
+        pub verbose: bool,
+    }
+}
+```
+
+木の上では、ファイルに分けた module と同じ扱いになる (この例なら `crate::config`)。テストを書く `#[cfg(test)] mod tests { ... }` が代表的な使い方である。<br>
+インライン module の中で `mod x;` と宣言した場合は、そのインライン module の名前の分だけディレクトリが一段深くなったものとして探される (`lib.rs` の `mod a { mod b; }` なら `src/a/b.rs`)。
+
+### module のパス (crate / self / super)
+
+木の上の別の module を指すときは、起点を決めてパスを書く。
+
+| 書き出し | 起点 | `search/text.rs` からの例 |
+| --- | --- | --- |
+| `crate::` | 自分の crate の root | `crate::config::Config` |
+| `self::` | 今いる module | `self::helper` |
+| `super::` | 1つ上の親 module | `super::file` |
+| `crate 名::` | 別の crate (自作の lib など) | `my_app::util` |
+
+`super::super::` のように重ねると、さらに上の祖先をたどれる。
+
+```rust
+// search/text.rs (パス: crate::search::text)
+use crate::config::Config; // root から数える。この module を移動しても書き換えなくてよい
+use super::file;           // 親 (crate::search) の子、つまり兄弟の file
+```
+
+近い module (親・兄弟) には `super::`、離れた module には `crate::` を使うと読みやすい。
+
 ### 可視性 pub と use
 
 module の中の要素は、既定では非公開で、定義された module とその子 module の中でしか使えない。外から使わせたいものには `pub` を付ける。
@@ -325,6 +429,97 @@ pub use search::find; // search::find (search 内で pub fn として宣言さ�
 use my_app::util::helper; // main.rs などから、自作の lib.rs の要素を使う
 use crate::search::find;  // 自分のクレートの root から数えたパス
 use super::config;        // 1つ上の module から数えたパス
+```
+
+### 可視性とツリー
+
+`pub` のない要素は、定義された module と、その子孫の module から見える。つまり、子から親の非公開な要素は使えるが、親から子の非公開な要素は使えない。
+
+```rust
+// search.rs
+mod file;
+
+fn internal() {}
+
+pub fn run() {
+    file::read(); // read に pub がなければエラー (親から子の非公開は見えない)
+}
+```
+
+```rust
+// search/file.rs
+pub fn read() {
+    super::internal(); // OK (子から親の非公開は見える)
+}
+```
+
+`pub` には範囲を指定する書き方もある。
+
+| 書き方 | 見える範囲 |
+| --- | --- |
+| (なし) | その module と、その子孫 |
+| `pub(super)` | 親 module (とその子孫) |
+| `pub(in crate::search)` | 指定した祖先 module (とその子孫) |
+| `pub(crate)` | 同じ crate の中 |
+| `pub` | crate の外 (ただし、そこまでの経路の module もすべて公開されている場合) |
+
+crate の外から使えるのは、root から `pub mod` でつながった `pub` な要素だけである。非公開の module の中に `pub fn` があっても、そのままでは外から辿れない。その場合は先に出てきた `pub use` で再公開する。<br>
+同じ crate の中では、root 直下の非公開 module (`mod config;`) も、すべての module から見える。root の子は、root の子孫、つまり crate 全体から見えるため。
+
+### よくある間違い
+
+- `mod` 宣言を書き忘れる<br>
+  ファイルを置いただけでは module にならず、コンパイルの対象にならない (エラーも出ない)。`use` で参照したときに、はじめて「見つからない」というエラーになる
+- ファイル名・ディレクトリ名が module 名と違う<br>
+  `mod search;` に対して `src/searching.rs` を置いても見つからない (E0583)
+- `search.rs` と `search/mod.rs` の両方を作る (E0761)
+- `main.rs` にも `mod search;` と書いてしまう<br>
+  次の節の通り、lib 側とは別の module として二重に作られる
+
+### crate ごとにツリーは別になる
+
+`lib.rs` と `main.rs` は、それぞれが別の crate の root で、別々の木を持つ。
+
+```text
+package: my_app
+├─ library crate (lib.rs)
+│   └─ crate
+│       └─ search
+└─ binary crate (main.rs)
+    └─ crate            ← lib 側の木は含まれない
+```
+
+main.rs から lib.rs の module を使うには、`lib.rs` で `pub mod` として公開し、`main.rs` では外部 crate のように `use` する。
+
+```rust
+// lib.rs
+pub mod search;
+```
+
+```rust
+// main.rs
+use my_app::search::find; // package 名 (my_app) が lib 側の crate 名になる
+```
+
+`main.rs` に `mod search;` と書くと、同じ `search.rs` が binary crate 側にも別の module として作られる。lib 側と二重にコンパイルされ、型も別物として扱われる。共有したい module は lib.rs 側だけで宣言する。binary crate だけで使う module なら、`main.rs` に `mod` で宣言してよい。
+
+`src/bin/` に置く binary crate も、それぞれが独立した木を持つ。複数のファイルに分けたい場合は、ディレクトリを作って `main.rs` を root にする。
+
+```text
+src/
+├─ lib.rs
+└─ bin/
+    ├─ simple.rs     ← 1ファイルで完結する binary crate (root は simple.rs)
+    └─ tool/
+        ├─ main.rs   ← binary crate の root
+        └─ args.rs   ← main.rs で `mod args;` と宣言した module
+```
+
+サードパーティ製の `cargo-modules` を使うと、実際の module ツリーをコマンドで表示できる。
+
+```bash
+cargo install cargo-modules
+cargo modules structure --lib   # library crate の module ツリーを表示する
 ```
 
 ### バイナリクレートとライブラリクレート
