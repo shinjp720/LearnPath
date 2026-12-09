@@ -100,7 +100,18 @@ bool(" ")       # True  ← 空白 1 文字も truthy
 
 <pre><code class="tips">自作クラスは __bool__ (なければ __len__) を定義すると、truthy / falsy を制御できる。</code></pre>
 
-### 制御構文
+### shebang(シェバン)
+
+UNIX系のシステムでは、ファイルのパーミッションビット **x** と **r** を設定し、次のような **shebang行** でスクリプトを開始すると、スクリプトを直接実行できるようになる。<br>
+
+<pre><code>#!/usr/bin/env python3</code></pre>
+
+`env` が PATH から python を探して起動するので、インタプリタの絶対パスに依存しない。<br>
+`chmod +x script.py` で実行権限を付けると、`./script.py` で実行できる。
+
+---
+
+## 制御構文 <a id="control-syntax" data-name="制御構文"></a>
 
 プログラムの流れを制御する構文は、大きく次の 3 種類に分けられる。
 
@@ -806,16 +817,6 @@ case x: や case _: のように必ずマッチするパターンは、最後に
 | 今回の周回だけ飛ばす | `continue` |
 | 何もしない | `pass` |
 | 「見つからなかった」ときの処理 | ループの `else` |
-
-
-### shebang(シェバン)
-
-UNIX系のシステムでは、ファイルのパーミッションビット **x** と **r** を設定し、次のような **shebang行** でスクリプトを開始すると、スクリプトを直接実行できるようになる。<br>
-
-<pre><code>#!/usr/bin/env python3</code></pre>
-
-`env` が PATH から python を探して起動するので、インタプリタの絶対パスに依存しない。<br>
-`chmod +x script.py` で実行権限を付けると、`./script.py` で実行できる。
 
 ---
 
