@@ -6266,6 +6266,322 @@ println!("{}", config.exists());
 <pre><code class="caution">join に絶対パスを渡すと、元のパスは破棄されて置き換わる。
 例: Path::new("data").join("/etc") は /etc になる。</code></pre>
 
+#### Path と PathBuf の関係
+
+`PathBuf` は `Path` に `Deref` するため、`Path` のメソッドは `PathBuf` からそのまま呼べる (`String` と `str` の関係と同じ。詳しくは <a href="#smart-pointer">スマートポインタ</a> を参照)。
+
+```rust
+use std::path::{Path, PathBuf};
+
+let buf = PathBuf::from("data/a.txt");
+let p: &Path = &buf;                  // &PathBuf → &Path (Deref による自動変換)
+println!("{}", buf.is_file());        // is_file は Path のメソッドだが、PathBuf から呼べる
+let owned: PathBuf = p.to_path_buf(); // &Path → PathBuf (コピーして所有する)
+```
+
+- `Path` は `str` と同じく大きさが決まらない型 (DST) なので、`&Path` や `Box<Path>` のように、ポインタ越しでしか扱えない。
+- `Path::new` は文字列をコピーせず、同じ領域を `&Path` として見せるだけ (実質ゼロコスト)。引数は `AsRef<OsStr>` なので、`&str`、`&String`、`&OsStr` などを渡せる。
+- `PathBuf::from` や `to_path_buf()` は、新しく領域を確保してコピーする。
+
+#### 関数の引数・戻り値・フィールドの型
+
+標準ライブラリの `fs::read_to_string` なども `AsRef<Path>` を受け取るため、`&str` / `String` / `&Path` / `PathBuf` のどれでも渡せる。自作の関数もこれに合わせると使いやすい。
+
+| 場面 | 書き方 | 理由 |
+| --- | --- | --- |
+| 引数 (読むだけ) | `&Path` または `impl AsRef<Path>` | `&PathBuf` にすると、`&str` や `&Path` を渡せなくなる (clippy の `ptr_arg` でも指摘される) |
+| 引数 (所有したい) | `impl Into<PathBuf>` | 呼び出し側が `PathBuf` を持っていれば、コピーなしで渡せる |
+| 戻り値・構造体のフィールド | `PathBuf` | 所有する値として返す・持つため |
+
+```rust
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+// &str / String / &Path / PathBuf のどれでも渡せる
+fn read_config(path: impl AsRef<Path>) -> io::Result<String> {
+    fs::read_to_string(path.as_ref()) // as_ref() で &Path にする
+}
+
+// 所有する PathBuf を返す
+fn config_path(dir: &Path) -> PathBuf {
+    dir.join("config.toml")
+}
+
+// 構造体は PathBuf を持つ。受け取りは Into<PathBuf> にすると呼び出しが楽
+struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+// 呼び出し側
+// read_config("config.toml")?;
+// read_config(String::from("config.toml"))?;
+// let project = Project::new("./my_project");
+```
+
+#### 文字列との変換 (OsStr と UTF-8)
+
+`Path` の中身は `String` ではなく OS のネイティブな文字列 (`OsStr` / `OsString`。<a href="#string">文字列</a> の章を参照) で、UTF-8 とは限らない。Linux ではパスは NUL と `/` 以外の任意のバイト列で、Windows では不正な UTF-16 を含むことがあるため。そのため、`&str` や `String` への変換には失敗や情報の欠落がありえる。
+
+| メソッド | 戻り値 | 説明 |
+| --- | --- | --- |
+| `to_str()` | `Option<&str>` | UTF-8 として正しければ `Some`、そうでなければ `None` |
+| `to_string_lossy()` | `Cow<str>` | UTF-8 として不正な部分を `�` (U+FFFD) に置き換えて文字列にする。必ず成功する |
+| `display()` | `Display` を実装したラッパー | 表示専用 (内部は lossy と同じ扱い) |
+| `as_os_str()` / `into_os_string()` | `&OsStr` / `OsString` | OS の生の文字列表現に戻す |
+
+```rust
+use std::path::Path;
+
+let p = Path::new("data/レポート.txt");
+
+// 名前を &str として取り出す (file_name() は Option<&OsStr>)
+let name: Option<&str> = p.file_name().and_then(|s| s.to_str());
+println!("{:?}", name); // Some("レポート.txt")
+
+// 不正なバイト列があっても止めず、表示や警告ログ用に文字列にする
+let s: String = p.to_string_lossy().into_owned();
+
+// 厳密に扱いたいなら、UTF-8 でないパスをエラーとして扱う
+let s: &str = p.to_str().ok_or("パスが UTF-8 ではない")?;
+```
+
+- 表示は `display()`、`{:?}` で出力すると引用符付きで、特殊文字はエスケープされる (デバッグ向け)。
+- パスを文字列として保存・送信する (JSON や DB など) 場合は、UTF-8 でないパスをどう扱うかを決めておく必要がある。
+
+#### パスの組み立てと書き換え
+
+```rust
+use std::path::PathBuf;
+
+// 複数の要素から作る (PathBuf は FromIterator を実装している)
+let p: PathBuf = ["data", "sub", "a.txt"].iter().collect(); // data/sub/a.txt
+
+// 既存の PathBuf に追加する
+let mut q = PathBuf::from("data");
+q.extend(["sub", "a.txt"]); // data/sub/a.txt
+```
+
+文字列を `format!("{}/{}", a, b)` で連結せず、`join` や `push` を使う。区切り文字の違い (`/` と `\`) や、連結する側が絶対パスだった場合の扱いを、標準ライブラリが処理してくれる。
+
+自身を書き換えるメソッドと、新しい `PathBuf` を返すメソッドがある。
+
+| 自身を書き換える | 新しい値を返す | 説明 |
+| --- | --- | --- |
+| `push(p)` | `join(p)` | 末尾に連結する |
+| `pop()` | `parent()` | 末尾の要素を取り除く (`pop` は取り除けたかを `bool` で返す) |
+| `set_file_name(n)` | `with_file_name(n)` | 末尾のファイル名を置き換える (なければ追加) |
+| `set_extension(e)` | `with_extension(e)` | 拡張子を置き換える (なければ追加。`""` を渡すと拡張子を削除) |
+
+```rust
+use std::path::PathBuf;
+
+let mut p = PathBuf::from("data/archive.tar.gz");
+p.set_extension("zip");
+println!("{}", p.display()); // data/archive.tar.zip (最後の拡張子だけが置き換わる)
+
+let ok = p.pop();            // 末尾を取り除く
+println!("{} {}", ok, p.display()); // true data
+
+p.set_file_name("out");      // 末尾の data を out に置き換える
+println!("{}", p.display()); // out
+
+// 入力ファイルから出力先を作る
+let input = PathBuf::from("notes/memo.md");
+let output = input.with_extension("html"); // notes/memo.html
+```
+
+##### 端のケースで返る値
+
+`file_name()` や `parent()` などは、特殊な形のパスで意外な値を返す。
+
+| 式 | 結果 | 補足 |
+| --- | --- | --- |
+| `Path::new(".bashrc").extension()` | `None` | 先頭のドットだけのファイルは、拡張子なしの扱い |
+| `Path::new(".bashrc").file_stem()` | `Some(".bashrc")` | 同上 |
+| `Path::new("a/b/").file_name()` | `Some("b")` | 末尾の `/` は無視される |
+| `Path::new("a/..").file_name()` | `None` | 末尾が `..` のとき |
+| `Path::new("/").file_name()` | `None` | ルートには名前がない |
+| `Path::new("a").parent()` | `Some("")` | 空のパスが返る (`None` ではない) |
+| `Path::new("/").parent()` | `None` | ルートに親はない |
+| `Path::new("").parent()` | `None` | 空のパスにも親はない |
+
+<pre><code class="caution">parent() の結果が空のパス ("") になりうる点に注意。
+Path::new("a.txt").parent() は Some("") を返すので、そのまま fs::create_dir_all に渡すのは問題ないが、
+exists() などで存在確認をすると、空のパスは存在しない扱いになる (カレントディレクトリとは別物)。</code></pre>
+
+#### components で要素に分解する
+
+`components()` は、パスを要素 (`Component`) に分けて順に返す。文字列を `split('/')` するより正確で、連続する区切り文字や、途中の `.`、末尾の `/` は取り除いて正規化される。
+
+```rust
+use std::path::Path;
+
+let p = Path::new("/a//b/./c/../d.txt");
+for c in p.components() {
+    println!("{:?}", c);
+}
+// RootDir
+// Normal("a")
+// Normal("b")      ← 連続する // は1つ扱い
+// Normal("c")      ← 途中の ./ は取り除かれる
+// ParentDir        ← .. は解決されず、そのまま残る
+// Normal("d.txt")
+```
+
+| `Component` のバリアント | 意味 |
+| --- | --- |
+| `Prefix` | Windows のドライブ (`C:`) や UNC など。Unix では現れない |
+| `RootDir` | ルートの `/` |
+| `CurDir` | 先頭の `.` (途中の `.` は取り除かれる) |
+| `ParentDir` | `..` |
+| `Normal(&OsStr)` | 通常の名前 |
+
+`ancestors()` は、自身から順に親をたどって、ルートまでを返す (自身も含む)。
+
+```rust
+for a in Path::new("/foo/bar").ancestors() {
+    println!("{}", a.display());
+}
+// /foo/bar
+// /foo
+// /
+```
+
+#### starts_with・strip_prefix・比較
+
+`starts_with` / `ends_with` や `==` は、文字列ではなく要素 (component) 単位で比較する。
+
+```rust
+use std::path::Path;
+
+let etc = Path::new("/etc");
+println!("{}", Path::new("/etc/passwd").starts_with(etc)); // true
+println!("{}", Path::new("/etcetera").starts_with(etc));   // false (文字列としては前方一致でも、要素が違う)
+
+println!("{}", Path::new("/etc/resolv.conf").ends_with("resolv.conf")); // true
+println!("{}", Path::new("/etc/resolv.conf").ends_with("conf"));        // false (要素単位)
+
+// 連続する区切りや末尾の / の違いは無視される
+assert_eq!(Path::new("a/b"), Path::new("a//b/"));
+```
+
+`strip_prefix` は、前の部分を取り除いた相対パスを `Result` で返す。基準のディレクトリからの相対パスを求めたいときに使う。
+
+```rust
+let full = Path::new("/home/me/proj/src/main.rs");
+if let Ok(rel) = full.strip_prefix("/home/me/proj") {
+    println!("{}", rel.display()); // src/main.rs
+}
+```
+
+- 比較は字句的に行われるだけなので、`./a` と `a`、`a/../b` と `b` は等しくならない (先頭の `.` は要素として残る)。
+- 大文字・小文字は区別して比較される。
+- `PathBuf` は `Hash` / `Eq` / `Ord` を実装しているため、`HashMap` のキーや `sort()` の対象にできる。
+
+#### 字句的な操作と、ファイルシステムを見る操作
+
+`Path` のメソッドは、次の2種類に分かれる。
+
+| 種類 | 主なメソッド |
+| --- | --- |
+| 字句的 (文字列として処理するだけで、ディスクは見ない) | `join`, `parent`, `file_name`, `extension`, `components`, `starts_with`, `strip_prefix`, `is_absolute`, `with_extension` |
+| ファイルシステムを見る (I/O が発生する) | `exists`, `try_exists`, `is_file`, `is_dir`, `metadata`, `canonicalize`, `read_dir`, `read_link` |
+
+字句的な操作は、存在しないパスに対しても使えて、`..` もシンボリックリンクも解決しない (`a/b/../c` は `a/b/../c` のまま)。
+
+##### exists と try_exists
+
+`exists()` は、権限がないなどの理由で確認できなかった場合も `false` を返す。「存在しない」と「確認できない」を区別したいときは、`io::Result<bool>` を返す `try_exists()` (Rust 1.63 以降) を使う。
+
+```rust
+match Path::new("secret.txt").try_exists() {
+    Ok(true) => println!("ある"),
+    Ok(false) => println!("ない"),
+    Err(e) => println!("確認できない: {e}"), // 権限エラーなど
+}
+```
+
+<pre><code class="tips">「exists() で確認してから開く」は、確認と使用の間に状況が変わりうる (TOCTOU)。
+ファイルを使うのが目的なら、先に確認せず、そのまま開いて NotFound などのエラーを処理する方が確実。
+
+match fs::read_to_string(&path) {
+    Ok(text) => { /* ... */ }
+    Err(e) if e.kind() == io::ErrorKind::NotFound => { /* なかった場合 */ }
+    Err(e) => return Err(e),
+}</code></pre>
+
+##### 絶対パスにする: canonicalize と absolute
+
+| | `canonicalize()` | `std::path::absolute()` (Rust 1.79 以降) |
+| --- | --- | --- |
+| パスの存在 | 必要 (なければ `Err`) | 不要 |
+| シンボリックリンク | 解決する | 解決しない |
+| `..` | 解決して取り除く | (Unix では) そのまま残る |
+| ファイルシステムへのアクセス | する | しない |
+
+- Windows の `canonicalize()` は、`\\?\C:\...` という形式 (verbatim パス) を返す。これを受け付けないツールに渡すと失敗することがあり、その場合は `dunce` クレートなどで通常の形に直す。
+- 相対パスを基準のディレクトリ内に収めたいなど、実体を確認したい場合は `canonicalize`、存在しないパスも絶対パスにしたいだけなら `absolute` を使う。
+
+#### プラットフォームによる違い
+
+- パスの解釈は、実行している OS の規則に従う。Windows では `/` も区切り文字として使えるが、`\` が標準 (`std::path::MAIN_SEPARATOR` で確認できる)。
+- Unix では `\` は区切り文字ではなく、ファイル名の一部になる。`Path::new(r"C:\a\b")` は、Linux では1つの `Normal` 要素になる。
+- Windows のドライブ (`C:`) や UNC は `Component::Prefix` として現れ、`join` に別ドライブや絶対パスを渡すと、元のパスは置き換わる。
+
+#### 実践例
+
+##### ディレクトリ内の特定の拡張子のファイルを列挙する
+
+```rust
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+fn md_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        // 拡張子を大文字・小文字を区別せずに比較する
+        let is_md = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        if is_md && path.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort(); // read_dir の順序は不定。PathBuf は Ord を実装しているので並べ替えられる
+    Ok(files)
+}
+```
+
+##### ユーザー入力のパスを、基準のディレクトリの下に連結する
+
+`join` は、渡されたパスが絶対パスだと元のパスを置き換え、`..` を含んでいれば基準ディレクトリの外に出られる。外部から受け取ったパスを連結する場合は、`components()` で中身を確認する。
+
+```rust
+use std::path::{Component, Path, PathBuf};
+
+/// 相対パスだけを許可して、base の下に連結する
+fn safe_join(base: &Path, user: &str) -> Option<PathBuf> {
+    let user = Path::new(user);
+    // 絶対パス (RootDir / Prefix) や ".." (ParentDir) を含むものは拒否する
+    let ok = user
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    ok.then(|| base.join(user))
+}
+```
+
+<pre><code class="caution">上の safe_join は字句的なチェックなので、base の下にあるシンボリックリンクを経由した外部への脱出は防げない。
+厳密に守る必要がある場合は、連結した結果を canonicalize して、canonicalize した base で starts_with して確認する。</code></pre>
+
 ### std::io
 
 | 型・トレイト | 説明 |

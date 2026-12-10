@@ -19,6 +19,18 @@ SQL の文は、役割によって、次のように分けられる。このド�
 <pre><code class="caution">SQL は標準化されている (ISO/IEC 9075) が、データベースごとに、対応している範囲や、独自の関数、構文が異なる。
 このドキュメントの例は、特に断りがない限り、標準 SQL の書き方にしている。MySQL や SQLite では、そのままでは動かない書き方もあるため、違いは、各所の補足と、下の表で確認する。</code></pre>
 
+データを扱う基本の操作は、CRUD (クラッド) と呼ばれる 4つにまとめられる。このドキュメントでも、CRUD ごとに章を分けている。
+
+| CRUD | 操作 | 主な文 | 章 |
+| --- | --- | --- | --- |
+| Create | データを追加する | `INSERT` | <a href="#create">Create (INSERT)</a> |
+| Read | データを取得する | `SELECT` | <a href="#read">Read (SELECT)</a> |
+| Update | データを更新する | `UPDATE` | <a href="#update">Update (UPDATE)</a> |
+| Delete | データを削除する | `DELETE` | <a href="#delete">Delete (DELETE)</a> |
+
+<pre><code class="tips">CRUD の Create は、データ (行) を追加する操作で、テーブルを作る CREATE TABLE とは別のもの。
+CREATE TABLE は、構造を定義する DDL にあたるため、CRUD の前に、<a href="#table">テーブルの作成と変更</a> で扱う。</code></pre>
+
 ---
 
 ## 標準 SQL と主な DBMS の違い <a id="dialects" data-name="標準SQLとの違い"></a>
@@ -40,633 +52,9 @@ SQL の文は、役割によって、次のように分けられる。このド�
 
 ---
 
-## SELECT文 <a id="select-sentence" data-name="SELECT文"></a>
+## テーブルの作成と変更 <a id="table" data-name="テーブルの作成・変更"></a>
 
-SQL の `SELECT` 文は、データベースからデータを抽出 (検索) するための、最も基本的な構文。
-
-### 記述順と実行順
-
-`SELECT` 文は、記述する順番と、実行される順番が違う。この違いを意識すると、処理の流れが見えてくる。
-
-#### 記述順
-
-| 順 | 句 |
-| --- | --- |
-| 1 | `SELECT` |
-| 2 | `FROM` |
-| 3 | `WHERE` |
-| 4 | `GROUP BY` |
-| 5 | `HAVING` |
-| 6 | `ORDER BY` |
-| 7 | `OFFSET` / `FETCH FIRST` (多くの DBMS では `LIMIT`) |
-
-#### 実行順
-
-| 順 | 句 | 内容 |
-| --- | --- | --- |
-| 1 | `FROM` | どのテーブルを使うかを決定。`JOIN` もここで処理される |
-| 2 | `WHERE` | 行を絞り込む (グループ化前のフィルタ) |
-| 3 | `GROUP BY` | 指定した列でグループ化 |
-| 4 | `HAVING` | グループ化後の条件 (集計結果に対して絞り込む) |
-| 5 | `SELECT` | どの列、計算結果を取り出すかを決定 |
-| 6 | `ORDER BY` | 並び替えを行う |
-| 7 | `OFFSET` / `FETCH FIRST` | 取得する件数を制限 (多くの DBMS では `LIMIT`) |
-
-<pre><code class="tips">WHERE は SELECT より先に実行されるため、SELECT で付けた別名 (AS) を、WHERE の中では使えない。
-別名を使えるのは、SELECT より後に実行される ORDER BY などである。</code></pre>
-
-### データ抽出の最小構成
-
-```sql
--- 基本構文
-SELECT カラム名1 [, カラム名2, ...]
-FROM テーブル名;
-```
-
----
-
-### SELECT句 <a id="select" data-name="SELECT句"></a>
-
-#### 全列取得
-
-`*` で、全列を取得する。
-
-<pre><code class="example">SELECT *
-FROM country;</code></pre>
-
-<pre><code class="tips">アプリケーションのコードでは、必要な列だけを書く方が、列が増えたときにも安全で、通信量も少ない。</code></pre>
-
-#### AS
-
-`AS` は、エイリアス (別名) を指定するためのキーワード。テーブル名や列名に、わかりやすい名前を付けることで、クエリの可読性や、結果の見やすさを向上させる。
-
-**クエリ結果にエイリアス**
-
-<pre><code class="example">SELECT continent, SUM(population) AS TotalPop</code></pre>
-
-**テーブルにエイリアス**<br>
-長いテーブル名を短縮したり、複数のテーブルを `JOIN` する際にエイリアスを使ったりすることで、クエリを簡潔に記述できる。
-
-<pre><code class="example">SELECT u.name, o.order_id
-FROM users AS u
-INNER JOIN orders AS o
-ON u.id = o.user_id;</code></pre>
-
-**サブクエリのエイリアス**<br>
-サブクエリで取得した結果にエイリアスを付けることで、そのデータセットを、一時的なテーブルとして扱える。
-
-<pre><code class="example">SELECT sub.department, sub.avg_salary
-FROM (
-    SELECT department, AVG(salary) AS avg_salary
-    FROM employees
-    GROUP BY department
-) AS sub
-WHERE sub.avg_salary &gt; 50000;</code></pre>
-
-<pre><code class="caution">FROM の中のサブクエリ (派生テーブル) には、標準 SQL では、必ずエイリアスが必要になる。付けないと、MySQL などではエラーになる。</code></pre>
-
-#### 集計関数
-
-| 関数 | 説明 |
-| --- | --- |
-| `AVG()` | 平均値 |
-| `COUNT()` | レコード数 |
-| `MAX()` | 最大値 |
-| `MIN()` | 最小値 |
-| `SUM()` | 合計値 |
-
-<pre><code class="caution">NULL 値を含むレコードは、集計の対象外になるので、AVG() と COUNT(列名) には注意が必要。
-COUNT(*) とすると、NULL も含めてカウントする。</code></pre>
-
-#### 日付関数
-
-標準 SQL の、日付と時刻に関する書き方。
-
-| 書き方 | 説明 |
-| --- | --- |
-| `CURRENT_TIMESTAMP` | 現在の日時を取得 (括弧を付けない) |
-| `CURRENT_DATE` | 現在の日付を取得 |
-| `CURRENT_TIME` | 現在の時刻を取得 |
-| `EXTRACT(YEAR FROM date)` | date から年を抽出。`YEAR` の代わりに、`MONTH`、`DAY`、`HOUR`、`MINUTE`、`SECOND` も指定できる |
-| `date + INTERVAL '10' DAY` | date に期間を加える。引くときは `-` を使う |
-| `CAST(文字列 AS DATE)` | 文字列を日付に変換する |
-
-<pre><code class="example">SELECT EXTRACT(YEAR FROM rental_date) AS rental_year
-FROM rental;</code></pre>
-
-<pre><code class="caution">日数の差を求める方法や、日付を書式付きの文字列にする方法は、DBMS ごとの関数に頼ることになる (標準 SQL には、書式変換の関数がない)。
-SQLite には、EXTRACT がなく、INTERVAL も使えない。</code></pre>
-
-**MySQL と SQLite の関数**
-
-| 内容 | MySQL | SQLite |
-| --- | --- | --- |
-| 現在の日時 | `NOW()` | `datetime('now')` (UTC) |
-| 現在の日付 | `CURDATE()` | `date('now')` |
-| 現在の時刻 | `CURTIME()` | `time('now')` |
-| 年、月、日 | `YEAR(d)`、`MONTH(d)`、`DAY(d)` | `strftime('%Y', d)`、`strftime('%m', d)`、`strftime('%d', d)` |
-| 日数の差 | `DATEDIFF(d1, d2)` | `julianday(d1) - julianday(d2)` |
-| 書式変換 | `DATE_FORMAT(d, 書式)` | `strftime(書式, d)` |
-| 期間を加える | `DATE_ADD(d, INTERVAL 10 DAY)` | `date(d, '+10 days')` |
-
-MySQL の `DATE_ADD` の INTERVAL には、`YEAR`、`MONTH`、`DAY`、`HOUR`、`MINUTE`、`SECOND` がある。
-
-**MySQL の `DATE_FORMAT` の書式**
-
-次の指定子を使う。
-
-| 指定子 | 内容 |
-| --- | --- |
-| `%Y` | 年 (4桁の数字) |
-| `%y` | 年 (2桁の数字) |
-| `%b` | 月の略称 (Jan〜Dec) |
-| `%c` | 月 (1〜12) |
-| `%m` | 月 (01〜12) |
-| `%a` | 曜日の略称 (Sun〜Sat) |
-| `%d` | 日 (01〜31) |
-| `%H` | 時 (00〜23) |
-| `%h` | 時 (01〜12) |
-| `%i` | 分 (00〜59) |
-| `%s` | 秒 (00〜59) |
-
-<pre><code class="example">SELECT DATE_FORMAT(now(), '%Y/%m/%d')
--- 2014/10/30</code></pre>
-
-<pre><code class="example">SELECT DATE_FORMAT(rental_date, '%Y年%m月%d日')
--- 2005年05月24日</code></pre>
-
-<pre><code class="example">SELECT DATE_ADD(now(), INTERVAL -10 DAY)</code></pre>
-
-<pre><code class="tips">SQLite の strftime の指定子は、MySQL と一部違う (分は %M、秒は %S)。</code></pre>
-
-#### 数値関数
-
-| 関数 | 説明 |
-| --- | --- |
-| `ROUND(x)` | x を四捨五入する |
-| `ROUND(x, n)` | x を四捨五入して、n で表示する小数点以下の桁数を指定 |
-| `CEIL(x)` または `CEILING(x)` | x を切り上げる |
-| `FLOOR(x)` | x を切り捨てる |
-| `ABS(x)` | x の絶対値 |
-| `MOD(x, y)` | x を y で割った余り |
-| `POWER(x, y)` | x の y 乗 |
-| `SQRT(x)` | x の平方根 |
-
-<pre><code class="caution">ROUND() は、標準 SQL の定義にはないが、ほとんどの DBMS で使える。
-SQLite では、CEIL や FLOOR、MOD などの数学関数が、ビルドの設定によっては、使えないことがある。</code></pre>
-
-#### 文字列操作関数
-
-| 関数 | 説明 |
-| --- | --- |
-| <code>a &#124;&#124; b</code> | 文字列を結合 |
-| `UPPER(str)` | 小文字を大文字に変換 |
-| `LOWER(str)` | 大文字を小文字に変換 |
-| `SUBSTRING(str FROM start FOR len)` | str の start から len 文字取り出す (1オリジン) |
-| `SUBSTRING(str FROM start)` | start から後ろを取り出す (1オリジン) |
-| `CHAR_LENGTH(str)` | 文字数 |
-| `OCTET_LENGTH(str)` | バイト数 |
-| `TRIM(str)` | 前後の空白を取り除く |
-| `POSITION(部分文字列 IN str)` | 部分文字列の位置 (1オリジン)。見つからなければ 0 |
-
-<pre><code class="caution">LENGTH() は、標準 SQL にない関数で、DBMS によって結果が違う。MySQL の LENGTH() は、文字数ではなく、バイト数を返す (UTF-8 の日本語は、1文字が3バイト)。SQLite の LENGTH() は、文字列に対して、文字数を返す。
-MySQL では、文字列の連結に、CONCAT(a, b) を使う (標準の || は、MySQL では OR の意味になる)。
-SQLite には、CHAR_LENGTH()、OCTET_LENGTH()、POSITION() がなく、SUBSTRING(str FROM start FOR len) の形も使えない。LENGTH()、instr(str, 部分文字列)、substr(str, start, len) を使う。</code></pre>
-
-#### NULL を扱う関数
-
-| 関数 | 説明 |
-| --- | --- |
-| `COALESCE(a, b, ...)` | 左から順に見て、最初の `NULL` でない値を返す |
-| `NULLIF(a, b)` | a と b が等しければ `NULL`、違えば a を返す |
-
-<pre><code class="example">-- NULL を、別の値に置き換えて表示
-SELECT name, COALESCE(phone, '未登録') AS phone
-FROM users;
-
--- 0 で割るエラーを避ける (NULLIF で、0 を NULL に変える)
-SELECT total / NULLIF(item_count, 0) AS average
-FROM stats;
-
--- NULL を 0 として、平均を求める
-SELECT AVG(COALESCE(score, 0)) AS avg_score
-FROM exams;</code></pre>
-
-<pre><code class="tips">COALESCE は標準 SQL の関数で、MySQL と SQLite でも使える。IFNULL(a, b) は、MySQL と SQLite の独自の関数 (引数は2つだけ) なので、COALESCE を使う方が移植しやすい。
-AVG(score) は NULL の行を除いて平均するが、AVG(COALESCE(score, 0)) は、NULL を 0 点として含めて平均する。どちらが目的に合うかを、考えて選ぶ。</code></pre>
-
-#### 型の変換 (CAST)
-
-```sql
-CAST(式 AS データ型)
-```
-
-<pre><code class="example">-- 整数同士の割り算を、小数で行う
-SELECT CAST(5 AS DECIMAL(10, 2)) / 2;
--- 2.50
-
--- 文字列を、日付に変換
-SELECT CAST('2026-11-26' AS DATE);</code></pre>
-
-<pre><code class="caution">MySQL の CAST では、整数への変換を SIGNED (または UNSIGNED)、文字列への変換を CHAR と書く (CAST(x AS INTEGER) や CAST(x AS VARCHAR) は使えない)。
-SQLite は、型親和性により、CAST の結果の型が、標準 SQL とは違うことがある。</code></pre>
-
-#### DISTINCT
-
-重複を取り除いて取得する。
-
-<pre><code class="example">SELECT DISTINCT continent</code></pre>
-
-#### 列同士の演算
-
-四則演算子などを用いて、列同士の計算ができる。
-
-<pre><code class="example">SELECT price, quantity, price * quantity AS total_price
-FROM sales;</code></pre>
-
-#### サブクエリ
-
-`SELECT` 文の中に書く、もう1つの `SELECT` 文。丸括弧で囲んで、書く場所に応じて、値や、一時的なテーブルとして使う。
-
-| 書く場所 | 内容 |
-| --- | --- |
-| `SELECT` 句 | 1つの値を返すサブクエリを、列として使う |
-| `FROM` 句 | 結果を、一時的なテーブルとして使う (エイリアスが必要) |
-| `WHERE` 句 | 条件の値や、`IN` の候補を、サブクエリで求める |
-
-```sql
--- 平均給与より高い社員
-SELECT name, salary
-FROM employees
-WHERE salary > (SELECT AVG(salary) FROM employees);
-
--- 注文のある社員だけ
-SELECT name
-FROM employees
-WHERE id IN (SELECT employee_id FROM orders);
-```
-
-**EXISTS**
-
-`EXISTS (サブクエリ)` は、サブクエリが1行でも返せば真になる。外側の行の値を使うサブクエリ (相関サブクエリ) と組み合わせて、「関連する行があるか」を調べるときに使う。
-
-```sql
--- 注文のある社員だけ
-SELECT e.name
-FROM employees AS e
-WHERE EXISTS (
-    SELECT 1
-    FROM orders AS o
-    WHERE o.employee_id = e.id
-);
-
--- 注文のない社員だけ
-SELECT e.name
-FROM employees AS e
-WHERE NOT EXISTS (
-    SELECT 1
-    FROM orders AS o
-    WHERE o.employee_id = e.id
-);
-```
-
-<pre><code class="caution">NOT IN (サブクエリ) は、サブクエリの結果に NULL が1件でも含まれると、1行も返らなくなる (比較の結果が UNKNOWN になるため)。
-「ないものを探す」ときは、NOT EXISTS を使うと、NULL の影響を受けない。</code></pre>
-
-#### CASE式
-
-条件に応じて、返す値を切り替える。
-
-```sql
-SELECT name,
-       salary,
-       CASE
-           WHEN salary >= 500000 THEN '高'
-           WHEN salary >= 300000 THEN '中'
-           ELSE '低'
-       END AS salary_level
-FROM employees;
-```
-
-<pre><code class="tips">CASE は、上の WHEN から順に評価されて、最初に当てはまった値が返る。どれにも当てはまらず、ELSE もないときは、NULL になる。</code></pre>
-
-#### 集合演算
-
-複数の `SELECT` の結果を、1つにまとめたり、比べたりする。
-
-| 演算 | 内容 |
-| --- | --- |
-| `UNION` | 和集合。重複した行を取り除く |
-| `UNION ALL` | 和集合。重複した行も残す (重複を調べない分、速い) |
-| `INTERSECT` | 積集合。両方の結果にある行 |
-| `EXCEPT` | 差集合。前の結果にあって、後ろの結果にない行 |
-
-```sql
-SELECT name FROM customers
-UNION
-SELECT name FROM suppliers
-ORDER BY name;
-```
-
-<pre><code class="caution">それぞれの SELECT で、列の数と、対応する列の型を合わせる。列名は、最初の SELECT のものが使われる。
-ORDER BY は、全体の最後に1回だけ書く。
-MySQL は、INTERSECT と EXCEPT に 8.0.31 から対応した。それより前のバージョンでは、JOIN や NOT EXISTS で書き換える。</code></pre>
-
----
-
-### FROM句 <a id="from" data-name="FROM句"></a>
-
-#### JOIN
-
-`JOIN` は、複数のテーブルからデータを結合して、取得するための操作。
-
-```sql
--- 基本構文
-SELECT 列名
-FROM テーブルA
-JOIN テーブルB
-    ON テーブルA.列名 = テーブルB.列名;
-```
-
-JOIN の種類
-
-| 種類 | 説明 |
-| --- | --- |
-| `INNER JOIN` (内部結合) | 両方のテーブルで一致するデータのみを取得。`JOIN` のみの場合は、デフォルトで `INNER JOIN` となる |
-| `LEFT JOIN` (左外部結合。`LEFT OUTER JOIN` と同じ) | 左側のテーブルのデータはすべて取得し、一致するデータが右側になければ `NULL` が入る |
-| `RIGHT JOIN` (右外部結合。`RIGHT OUTER JOIN` と同じ) | 右側のテーブルのデータはすべて取得し、一致するデータが左側になければ `NULL` が入る |
-| `FULL JOIN` (完全外部結合。`FULL OUTER JOIN` と同じ) | 両方のテーブルのすべてのデータを取得し、一致しない部分には `NULL` が入る |
-| `CROSS JOIN` (直積) | テーブルのすべての組み合わせを取得する。条件がないと、全件 × 全件の結果が返される |
-
-<pre><code class="caution">MySQL は、FULL JOIN に対応していない。LEFT JOIN と RIGHT JOIN を UNION でつないで、同じ結果を得る。
-SQLite は、RIGHT JOIN と FULL JOIN に、バージョン 3.39.0 (2022年6月) から対応している。</code></pre>
-
-```sql
--- MySQL で FULL JOIN の結果を得る例
-SELECT *
-FROM テーブルA
-LEFT JOIN テーブルB ON テーブルA.列名 = テーブルB.列名
-UNION
-SELECT *
-FROM テーブルA
-RIGHT JOIN テーブルB ON テーブルA.列名 = テーブルB.列名;
-```
-
-<pre><code class="example">SELECT u.name, o.order_id
-FROM users AS u
-INNER JOIN orders AS o
-    ON u.id = o.user_id
-LEFT JOIN payments AS p
-    ON o.id = p.order_id</code></pre>
-
-**JOINのポイント**
-
-- `ON` で結合条件を指定する。
-- エイリアス (別名) を使うと、コードが読みやすくなる。
-- `JOIN` が多くなると、パフォーマンスに影響するため、必要最小限の結合を意識する。
-
----
-
-### WHERE句 <a id="where" data-name="WHERE句"></a>
-
-`WHERE` 句で条件を指定して、データを抽出する。
-
-```sql
--- 基本構文
-SELECT カラム名
-FROM テーブル名
-WHERE 条件式
-```
-
-#### 比較演算子
-
-| 演算子 | 意味 |
-| --- | --- |
-| `=` | 等しい |
-| `<>` | 等しくない (標準)。`!=` も、多くの DBMS で使える |
-| `>` | 左辺は右辺より大きい |
-| `>=` | 左辺は右辺以上 |
-| `<` | 左辺は右辺より小さい |
-| `<=` | 左辺は右辺以下 |
-
-比較演算子は、数値と文字列に対して利用でき、比較結果として `TRUE`、`FALSE`、`UNKNOWN` (`NULL` が絡む比較) のいずれかを返す。<br>
-MySQL と SQLite では、真偽値は実際には整数で、`TRUE`、`FALSE` は、それぞれ 1 と 0 になる。
-
-#### 四則演算
-
-| 演算子 | 意味 |
-| --- | --- |
-| `+` | 加算 |
-| `-` | 減算 |
-| `*` | 乗算 |
-| `/` | 除算 |
-| `MOD(x, y)` | 剰余 (標準) |
-| `%` | 剰余 (多くの DBMS で使えるが、標準ではない) |
-| `DIV` | 除算 (整数)。MySQL のみ |
-
-<pre><code class="caution">整数同士の / の結果は、DBMS によって違う。5 / 2 は、MySQL では 2.5 になり、SQLite では 2 になる (標準 SQL では、処理系によって決まる)。小数の結果がほしいときは、CAST で型を変えるか、小数で書く。</code></pre>
-
-#### 複数の条件で検索する
-
-| 演算子 | 意味 |
-| --- | --- |
-| `AND` | いずれも真 |
-| `OR` | いずれかが真 |
-| `NOT` | 否定 |
-
-<pre><code class="example">SELECT * 
-FROM city
-WHERE CountryCode = 'JPN'
-AND Population &gt; 2000000;</code></pre>
-
-CountryCode が 'JPN' かつ Population が 200万より大きい。
-
-<pre><code class="caution">AND は OR より先に評価される。両方を混ぜるときは、丸括弧で、評価の順序を明示する。
-&&、||、!、XOR は、MySQL の独自の書き方で、標準 SQL にはない。特に || は、MySQL では OR の意味になるが、標準 SQL と SQLite では、文字列の連結になる。AND、OR、NOT を使う方が安全である。</code></pre>
-
-#### あいまい検索
-
-文字列の一部を任意の文字で検索する。
-
-| 記号 | 意味 |
-| --- | --- |
-| `%` | 任意の文字列 (0文字以上) |
-| `_` | 任意の1文字 (1文字のみ) |
-
-```sql
-WHERE カラム名 LIKE '文字列'
-```
-
-<pre><code class="example">SELECT *
-FROM city
-WHERE Name LIKE 'Tok%'</code></pre>
-
-<pre><code class="tips">前方一致 (Tok%) は、インデックスを使えることが多い。先頭に % が付く検索 (%kyo) は、インデックスが使われにくく、遅くなりやすい。</code></pre>
-
-#### ある範囲の値を検索する
-
-```sql
-WHERE カラム名 BETWEEN 値1 AND 値2;
-```
-
-値1 以上、値2 以下の範囲になる (両端を含む)。
-
-#### 値がリストに一致するレコードを検索する
-
-```sql
-WHERE カラム名 IN (値1, 値2, ...);
-```
-
-#### NULLのレコード
-
-```sql
--- 値が空のレコード
-WHERE カラム名 IS NULL;
-
--- 値が空ではないレコード
-WHERE カラム名 IS NOT NULL;
-```
-
-<pre><code class="caution">NULL は、= や != では比較できない。WHERE カラム名 = NULL は、常に偽 (正確には、NULL) になり、何も返らない。必ず IS NULL か IS NOT NULL を使う。</code></pre>
-
----
-
-### GROUP BY句 <a id="group-by" data-name="GROUP BY句"></a>
-
-`GROUP BY` は、同じ値を持つ行をまとめてグループ化し、集計関数などで集計を行うために用いる。
-
-```sql
-GROUP BY カラム名;
-```
-
-<pre><code class="example">SELECT continent, AVG(population)
-FROM country
-GROUP BY continent</code></pre>
-
-大陸ごとの人口の平均。
-
-<pre><code class="caution">GROUP BY を使う際は、SELECT 句には GROUP BY に含まれる列か、集計関数しか書けない (標準 SQL の規則)。
-MySQL 5.7 以降の既定では、この規則に違反すると、エラーになる (sql_mode の ONLY_FULL_GROUP_BY が有効なため)。SQLite は、違反してもエラーにならず、どの行の値が返るかが決まっていないので、注意する。</code></pre>
-
-#### 複数列のグループ化
-
-<pre><code class="example">SELECT EXTRACT(YEAR FROM order_date) AS order_year,
-       EXTRACT(MONTH FROM order_date) AS order_month,
-       SUM(amount) AS total
-FROM sales
-GROUP BY EXTRACT(YEAR FROM order_date), EXTRACT(MONTH FROM order_date);</code></pre>
-
-〇年〇月ごとに合計を抽出。
-
-<pre><code class="tips">SQLite には EXTRACT がないので、strftime('%Y', order_date) のように書く。MySQL では、YEAR(order_date) も使える。</code></pre>
-
----
-
-### HAVING句 <a id="having" data-name="HAVING句"></a>
-
-`HAVING` は、`GROUP BY` でグループ化した後の、集計結果に対して、条件を指定する。
-
-| 句 | 絞り込む対象 | 集計関数 |
-| --- | --- | --- |
-| `WHERE` | グループ化する前の、行 | 使えない |
-| `HAVING` | グループ化した後の、グループ | 使える |
-
-```sql
--- 基本構文
-SELECT カラム名, 集計関数
-FROM テーブル名
-GROUP BY カラム名
-HAVING 集計結果の条件;
-```
-
-<pre><code class="example">SELECT continent, AVG(population) AS avg_pop
-FROM country
-GROUP BY continent
-HAVING AVG(population) &gt; 10000000;</code></pre>
-
-平均人口が 1,000万を超える大陸だけを取得する。
-
-<pre><code class="tips">行そのものに対する条件は、WHERE に書く方が、グループ化する行が減るため、効率がよい。HAVING には、集計結果に対する条件だけを書く。</code></pre>
-
----
-
-### ORDER BY句 <a id="order-by" data-name="ORDER BY句"></a>
-
-`SELECT` 文の結果を並び替える。
-
-```sql
--- 基本構文
-ORDER BY カラム名 [ASC | DESC];
-```
-
-デフォルトで `ASC` (昇順) となっているので、降順にしたい場合は `DESC` を指定する。
-
-#### 複数の条件で並び替え
-
-<pre><code class="example">SELECT name, department, salary
-FROM employees
-ORDER BY department ASC, salary DESC;</code></pre>
-
-1. 部署ごとに昇順で並び替え。
-2. 同じ部署で、給料 (salary) が高い順に並び替え。
-
-<pre><code class="tips">標準 SQL では、NULL を先頭と末尾のどちらに並べるかは、DBMS によって決まる。MySQL と SQLite では、NULL は最小の値として扱われ、昇順では、先頭に並ぶ。
-NULLS FIRST / NULLS LAST で指定できる DBMS もある (SQLite は 3.30.0 以降)。MySQL は対応していないので、ORDER BY 列名 IS NULL, 列名 のように書いて、NULL を末尾に回す。</code></pre>
-
----
-
-### FETCH FIRST句とLIMIT句 <a id="limit" data-name="FETCH FIRST句・LIMIT句"></a>
-
-取得する件数を制限する。標準 SQL (SQL:2008 以降) では、`OFFSET` と `FETCH FIRST` を使う。
-
-```sql
--- 基本構文
-OFFSET 開始位置 ROWS
-FETCH FIRST 件数 ROWS ONLY;
-```
-
-| 書き方 | 内容 |
-| --- | --- |
-| `FETCH FIRST 5 ROWS ONLY` | 先頭から 5件を取得 |
-| `OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY` | 先頭の 10件を飛ばして、5件を取得 |
-
-<pre><code class="example">SELECT name, salary
-FROM employees
-ORDER BY salary DESC
-FETCH FIRST 5 ROWS ONLY;</code></pre>
-
-給料の高い順に、上位 5件を取得する。
-
-**LIMIT句**
-
-MySQL と SQLite (ほかに PostgreSQL など) では、標準ではない `LIMIT` で、同じことを書く。
-
-```sql
-LIMIT [開始位置,] 件数;
-```
-
-| 書き方 | 内容 |
-| --- | --- |
-| `LIMIT 5` | 先頭から 5件を取得 |
-| `LIMIT 10, 5` | 開始位置 10 (0 から数える) から 5件を取得 |
-| `LIMIT 5 OFFSET 10` | 上と同じ。件数と開始位置を、名前付きで書く |
-
-<pre><code class="caution">MySQL と SQLite は、FETCH FIRST に対応していないので、LIMIT を使う。
-OFFSET、FETCH FIRST、LIMIT は、ORDER BY とセットで使う。並び順を指定しないと、どの行が先頭になるかは、保証されない。</code></pre>
-
----
-
-## テーブルの作成とデータの操作 <a id="table-data" data-name="テーブルとデータ操作"></a>
-
-この章では、テーブルの定義 (DDL) と、テーブルの中のデータの操作 (DML)、そして、操作をひとまとまりにするトランザクションを扱う。次の順に進める。
-
-| 順 | 内容 | 主な文 |
-| --- | --- | --- |
-| 1 | テーブルを作る | `CREATE TABLE` |
-| 2 | 構造を変える、削除する | `ALTER TABLE`、`DROP TABLE` |
-| 3 | データを入れる、変える、消す | `INSERT`、`UPDATE`、`DELETE` |
-| 4 | 操作をひとまとまりにする | `START TRANSACTION`、`COMMIT`、`ROLLBACK` |
-| 5 | 検索を速くする、検索に名前を付ける | `CREATE INDEX`、`CREATE VIEW` |
+データを操作する前に、データを入れる入れ物である、テーブルを作る。この章では、テーブルの定義 (DDL) として、作成 (`CREATE TABLE`) と、構造の変更・削除 (`ALTER TABLE`、`DROP TABLE`) を扱う。
 
 ### テーブルの作成
 
@@ -1067,9 +455,13 @@ DROP TABLE IF EXISTS products;
 <pre><code class="caution">DROP TABLE は、元に戻せない。外部キーで参照されているテーブルは、削除できない (先に、参照している子テーブルを削除する)。
 IF EXISTS は、IF NOT EXISTS と同じく、標準 SQL にはないが、MySQL、SQLite、PostgreSQL などで使える。</code></pre>
 
-### データの挿入 (INSERT)
+---
 
-#### 基本構文
+## Create: データの挿入 (INSERT) <a id="create" data-name="Create (INSERT)"></a>
+
+テーブルに、新しい行を追加する。`INSERT` 文を使う。
+
+### 基本構文
 
 ```sql
 INSERT INTO テーブル名 (列名1, 列名2, ...) VALUES (値1, 値2, ...);
@@ -1087,7 +479,7 @@ VALUES ('SQL入門', 2800.00, 10, 1);</code></pre>
 <pre><code class="tips">GENERATED ALWAYS AS IDENTITY の列には、INSERT で値を指定できない (標準 SQL では、OVERRIDING SYSTEM VALUE を付ければ指定できる)。値を指定したいときは、GENERATED BY DEFAULT AS IDENTITY で定義する。
 すべての列を既定値にするときは、INSERT INTO テーブル名 DEFAULT VALUES; と書ける。MySQL は非対応で、INSERT INTO テーブル名 () VALUES (); と書く。</code></pre>
 
-#### 値の書き方
+### 値の書き方
 
 | 値 | 書き方 |
 | --- | --- |
@@ -1098,7 +490,7 @@ VALUES ('SQL入門', 2800.00, 10, 1);</code></pre>
 
 <pre><code class="caution">標準 SQL では、二重引用符 " で囲んだものは、文字列ではなく、列名やテーブル名 (識別子) になる。文字列は、必ず単引用符で囲む。MySQL は、既定では、二重引用符でも文字列として扱うが、移植性がなくなる。</code></pre>
 
-#### 複数行をまとめて挿入
+### 複数行をまとめて挿入
 
 `VALUES` に、丸括弧のリストを、カンマで区切って並べる。
 
@@ -1110,7 +502,7 @@ VALUES
 
 1文でまとめて挿入する方が、1行ずつ挿入するより、速いことが多い。
 
-#### SELECT の結果を挿入
+### SELECT の結果を挿入
 
 `VALUES` の代わりに、`SELECT` を書くと、検索した結果を、そのまま挿入できる。
 
@@ -1120,9 +512,629 @@ SELECT name, price
 FROM products
 WHERE stock = 0;</code></pre>
 
-### データの更新 (UPDATE)
+---
 
-#### 基本構文
+## Read: データの取得 (SELECT) <a id="read" data-name="Read (SELECT)"></a>
+
+SQL の `SELECT` 文は、データベースからデータを抽出 (検索) するための、最も基本的な構文。
+
+### 記述順と実行順
+
+`SELECT` 文は、記述する順番と、実行される順番が違う。この違いを意識すると、処理の流れが見えてくる。
+
+#### 記述順
+
+| 順 | 句 |
+| --- | --- |
+| 1 | `SELECT` |
+| 2 | `FROM` |
+| 3 | `WHERE` |
+| 4 | `GROUP BY` |
+| 5 | `HAVING` |
+| 6 | `ORDER BY` |
+| 7 | `OFFSET` / `FETCH FIRST` (多くの DBMS では `LIMIT`) |
+
+#### 実行順
+
+| 順 | 句 | 内容 |
+| --- | --- | --- |
+| 1 | `FROM` | どのテーブルを使うかを決定。`JOIN` もここで処理される |
+| 2 | `WHERE` | 行を絞り込む (グループ化前のフィルタ) |
+| 3 | `GROUP BY` | 指定した列でグループ化 |
+| 4 | `HAVING` | グループ化後の条件 (集計結果に対して絞り込む) |
+| 5 | `SELECT` | どの列、計算結果を取り出すかを決定 |
+| 6 | `ORDER BY` | 並び替えを行う |
+| 7 | `OFFSET` / `FETCH FIRST` | 取得する件数を制限 (多くの DBMS では `LIMIT`) |
+
+<pre><code class="tips">WHERE は SELECT より先に実行されるため、SELECT で付けた別名 (AS) を、WHERE の中では使えない。
+別名を使えるのは、SELECT より後に実行される ORDER BY などである。</code></pre>
+
+### データ抽出の最小構成
+
+```sql
+-- 基本構文
+SELECT カラム名1 [, カラム名2, ...]
+FROM テーブル名;
+```
+
+---
+
+### SELECT句
+
+#### 全列取得
+
+`*` で、全列を取得する。
+
+<pre><code class="example">SELECT *
+FROM country;</code></pre>
+
+<pre><code class="tips">アプリケーションのコードでは、必要な列だけを書く方が、列が増えたときにも安全で、通信量も少ない。</code></pre>
+
+#### AS
+
+`AS` は、エイリアス (別名) を指定するためのキーワード。テーブル名や列名に、わかりやすい名前を付けることで、クエリの可読性や、結果の見やすさを向上させる。
+
+**クエリ結果にエイリアス**
+
+<pre><code class="example">SELECT continent, SUM(population) AS TotalPop</code></pre>
+
+**テーブルにエイリアス**<br>
+長いテーブル名を短縮したり、複数のテーブルを `JOIN` する際にエイリアスを使ったりすることで、クエリを簡潔に記述できる。
+
+<pre><code class="example">SELECT u.name, o.order_id
+FROM users AS u
+INNER JOIN orders AS o
+ON u.id = o.user_id;</code></pre>
+
+**サブクエリのエイリアス**<br>
+サブクエリで取得した結果にエイリアスを付けることで、そのデータセットを、一時的なテーブルとして扱える。
+
+<pre><code class="example">SELECT sub.department, sub.avg_salary
+FROM (
+    SELECT department, AVG(salary) AS avg_salary
+    FROM employees
+    GROUP BY department
+) AS sub
+WHERE sub.avg_salary &gt; 50000;</code></pre>
+
+<pre><code class="caution">FROM の中のサブクエリ (派生テーブル) には、標準 SQL では、必ずエイリアスが必要になる。付けないと、MySQL などではエラーになる。</code></pre>
+
+#### 集計関数
+
+| 関数 | 説明 |
+| --- | --- |
+| `AVG()` | 平均値 |
+| `COUNT()` | レコード数 |
+| `MAX()` | 最大値 |
+| `MIN()` | 最小値 |
+| `SUM()` | 合計値 |
+
+<pre><code class="caution">NULL 値を含むレコードは、集計の対象外になるので、AVG() と COUNT(列名) には注意が必要。
+COUNT(*) とすると、NULL も含めてカウントする。</code></pre>
+
+#### 日付関数
+
+標準 SQL の、日付と時刻に関する書き方。
+
+| 書き方 | 説明 |
+| --- | --- |
+| `CURRENT_TIMESTAMP` | 現在の日時を取得 (括弧を付けない) |
+| `CURRENT_DATE` | 現在の日付を取得 |
+| `CURRENT_TIME` | 現在の時刻を取得 |
+| `EXTRACT(YEAR FROM date)` | date から年を抽出。`YEAR` の代わりに、`MONTH`、`DAY`、`HOUR`、`MINUTE`、`SECOND` も指定できる |
+| `date + INTERVAL '10' DAY` | date に期間を加える。引くときは `-` を使う |
+| `CAST(文字列 AS DATE)` | 文字列を日付に変換する |
+
+<pre><code class="example">SELECT EXTRACT(YEAR FROM rental_date) AS rental_year
+FROM rental;</code></pre>
+
+<pre><code class="caution">日数の差を求める方法や、日付を書式付きの文字列にする方法は、DBMS ごとの関数に頼ることになる (標準 SQL には、書式変換の関数がない)。
+SQLite には、EXTRACT がなく、INTERVAL も使えない。</code></pre>
+
+**MySQL と SQLite の関数**
+
+| 内容 | MySQL | SQLite |
+| --- | --- | --- |
+| 現在の日時 | `NOW()` | `datetime('now')` (UTC) |
+| 現在の日付 | `CURDATE()` | `date('now')` |
+| 現在の時刻 | `CURTIME()` | `time('now')` |
+| 年、月、日 | `YEAR(d)`、`MONTH(d)`、`DAY(d)` | `strftime('%Y', d)`、`strftime('%m', d)`、`strftime('%d', d)` |
+| 日数の差 | `DATEDIFF(d1, d2)` | `julianday(d1) - julianday(d2)` |
+| 書式変換 | `DATE_FORMAT(d, 書式)` | `strftime(書式, d)` |
+| 期間を加える | `DATE_ADD(d, INTERVAL 10 DAY)` | `date(d, '+10 days')` |
+
+MySQL の `DATE_ADD` の INTERVAL には、`YEAR`、`MONTH`、`DAY`、`HOUR`、`MINUTE`、`SECOND` がある。
+
+**MySQL の `DATE_FORMAT` の書式**
+
+次の指定子を使う。
+
+| 指定子 | 内容 |
+| --- | --- |
+| `%Y` | 年 (4桁の数字) |
+| `%y` | 年 (2桁の数字) |
+| `%b` | 月の略称 (Jan〜Dec) |
+| `%c` | 月 (1〜12) |
+| `%m` | 月 (01〜12) |
+| `%a` | 曜日の略称 (Sun〜Sat) |
+| `%d` | 日 (01〜31) |
+| `%H` | 時 (00〜23) |
+| `%h` | 時 (01〜12) |
+| `%i` | 分 (00〜59) |
+| `%s` | 秒 (00〜59) |
+
+<pre><code class="example">SELECT DATE_FORMAT(now(), '%Y/%m/%d')
+-- 2014/10/30</code></pre>
+
+<pre><code class="example">SELECT DATE_FORMAT(rental_date, '%Y年%m月%d日')
+-- 2005年05月24日</code></pre>
+
+<pre><code class="example">SELECT DATE_ADD(now(), INTERVAL -10 DAY)</code></pre>
+
+<pre><code class="tips">SQLite の strftime の指定子は、MySQL と一部違う (分は %M、秒は %S)。</code></pre>
+
+#### 数値関数
+
+| 関数 | 説明 |
+| --- | --- |
+| `ROUND(x)` | x を四捨五入する |
+| `ROUND(x, n)` | x を四捨五入して、n で表示する小数点以下の桁数を指定 |
+| `CEIL(x)` または `CEILING(x)` | x を切り上げる |
+| `FLOOR(x)` | x を切り捨てる |
+| `ABS(x)` | x の絶対値 |
+| `MOD(x, y)` | x を y で割った余り |
+| `POWER(x, y)` | x の y 乗 |
+| `SQRT(x)` | x の平方根 |
+
+<pre><code class="caution">ROUND() は、標準 SQL の定義にはないが、ほとんどの DBMS で使える。
+SQLite では、CEIL や FLOOR、MOD などの数学関数が、ビルドの設定によっては、使えないことがある。</code></pre>
+
+#### 文字列操作関数
+
+| 関数 | 説明 |
+| --- | --- |
+| <code>a &#124;&#124; b</code> | 文字列を結合 |
+| `UPPER(str)` | 小文字を大文字に変換 |
+| `LOWER(str)` | 大文字を小文字に変換 |
+| `SUBSTRING(str FROM start FOR len)` | str の start から len 文字取り出す (1オリジン) |
+| `SUBSTRING(str FROM start)` | start から後ろを取り出す (1オリジン) |
+| `CHAR_LENGTH(str)` | 文字数 |
+| `OCTET_LENGTH(str)` | バイト数 |
+| `TRIM(str)` | 前後の空白を取り除く |
+| `POSITION(部分文字列 IN str)` | 部分文字列の位置 (1オリジン)。見つからなければ 0 |
+
+<pre><code class="caution">LENGTH() は、標準 SQL にない関数で、DBMS によって結果が違う。MySQL の LENGTH() は、文字数ではなく、バイト数を返す (UTF-8 の日本語は、1文字が3バイト)。SQLite の LENGTH() は、文字列に対して、文字数を返す。
+MySQL では、文字列の連結に、CONCAT(a, b) を使う (標準の || は、MySQL では OR の意味になる)。
+SQLite には、CHAR_LENGTH()、OCTET_LENGTH()、POSITION() がなく、SUBSTRING(str FROM start FOR len) の形も使えない。LENGTH()、instr(str, 部分文字列)、substr(str, start, len) を使う。</code></pre>
+
+#### NULL を扱う関数
+
+| 関数 | 説明 |
+| --- | --- |
+| `COALESCE(a, b, ...)` | 左から順に見て、最初の `NULL` でない値を返す |
+| `NULLIF(a, b)` | a と b が等しければ `NULL`、違えば a を返す |
+
+<pre><code class="example">-- NULL を、別の値に置き換えて表示
+SELECT name, COALESCE(phone, '未登録') AS phone
+FROM users;
+
+-- 0 で割るエラーを避ける (NULLIF で、0 を NULL に変える)
+SELECT total / NULLIF(item_count, 0) AS average
+FROM stats;
+
+-- NULL を 0 として、平均を求める
+SELECT AVG(COALESCE(score, 0)) AS avg_score
+FROM exams;</code></pre>
+
+<pre><code class="tips">COALESCE は標準 SQL の関数で、MySQL と SQLite でも使える。IFNULL(a, b) は、MySQL と SQLite の独自の関数 (引数は2つだけ) なので、COALESCE を使う方が移植しやすい。
+AVG(score) は NULL の行を除いて平均するが、AVG(COALESCE(score, 0)) は、NULL を 0 点として含めて平均する。どちらが目的に合うかを、考えて選ぶ。</code></pre>
+
+#### 型の変換 (CAST)
+
+```sql
+CAST(式 AS データ型)
+```
+
+<pre><code class="example">-- 整数同士の割り算を、小数で行う
+SELECT CAST(5 AS DECIMAL(10, 2)) / 2;
+-- 2.50
+
+-- 文字列を、日付に変換
+SELECT CAST('2026-11-26' AS DATE);</code></pre>
+
+<pre><code class="caution">MySQL の CAST では、整数への変換を SIGNED (または UNSIGNED)、文字列への変換を CHAR と書く (CAST(x AS INTEGER) や CAST(x AS VARCHAR) は使えない)。
+SQLite は、型親和性により、CAST の結果の型が、標準 SQL とは違うことがある。</code></pre>
+
+#### DISTINCT
+
+重複を取り除いて取得する。
+
+<pre><code class="example">SELECT DISTINCT continent</code></pre>
+
+#### 列同士の演算
+
+四則演算子などを用いて、列同士の計算ができる。
+
+<pre><code class="example">SELECT price, quantity, price * quantity AS total_price
+FROM sales;</code></pre>
+
+#### サブクエリ
+
+`SELECT` 文の中に書く、もう1つの `SELECT` 文。丸括弧で囲んで、書く場所に応じて、値や、一時的なテーブルとして使う。
+
+| 書く場所 | 内容 |
+| --- | --- |
+| `SELECT` 句 | 1つの値を返すサブクエリを、列として使う |
+| `FROM` 句 | 結果を、一時的なテーブルとして使う (エイリアスが必要) |
+| `WHERE` 句 | 条件の値や、`IN` の候補を、サブクエリで求める |
+
+```sql
+-- 平均給与より高い社員
+SELECT name, salary
+FROM employees
+WHERE salary > (SELECT AVG(salary) FROM employees);
+
+-- 注文のある社員だけ
+SELECT name
+FROM employees
+WHERE id IN (SELECT employee_id FROM orders);
+```
+
+**EXISTS**
+
+`EXISTS (サブクエリ)` は、サブクエリが1行でも返せば真になる。外側の行の値を使うサブクエリ (相関サブクエリ) と組み合わせて、「関連する行があるか」を調べるときに使う。
+
+```sql
+-- 注文のある社員だけ
+SELECT e.name
+FROM employees AS e
+WHERE EXISTS (
+    SELECT 1
+    FROM orders AS o
+    WHERE o.employee_id = e.id
+);
+
+-- 注文のない社員だけ
+SELECT e.name
+FROM employees AS e
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM orders AS o
+    WHERE o.employee_id = e.id
+);
+```
+
+<pre><code class="caution">NOT IN (サブクエリ) は、サブクエリの結果に NULL が1件でも含まれると、1行も返らなくなる (比較の結果が UNKNOWN になるため)。
+「ないものを探す」ときは、NOT EXISTS を使うと、NULL の影響を受けない。</code></pre>
+
+#### CASE式
+
+条件に応じて、返す値を切り替える。
+
+```sql
+SELECT name,
+       salary,
+       CASE
+           WHEN salary >= 500000 THEN '高'
+           WHEN salary >= 300000 THEN '中'
+           ELSE '低'
+       END AS salary_level
+FROM employees;
+```
+
+<pre><code class="tips">CASE は、上の WHEN から順に評価されて、最初に当てはまった値が返る。どれにも当てはまらず、ELSE もないときは、NULL になる。</code></pre>
+
+#### 集合演算
+
+複数の `SELECT` の結果を、1つにまとめたり、比べたりする。
+
+| 演算 | 内容 |
+| --- | --- |
+| `UNION` | 和集合。重複した行を取り除く |
+| `UNION ALL` | 和集合。重複した行も残す (重複を調べない分、速い) |
+| `INTERSECT` | 積集合。両方の結果にある行 |
+| `EXCEPT` | 差集合。前の結果にあって、後ろの結果にない行 |
+
+```sql
+SELECT name FROM customers
+UNION
+SELECT name FROM suppliers
+ORDER BY name;
+```
+
+<pre><code class="caution">それぞれの SELECT で、列の数と、対応する列の型を合わせる。列名は、最初の SELECT のものが使われる。
+ORDER BY は、全体の最後に1回だけ書く。
+MySQL は、INTERSECT と EXCEPT に 8.0.31 から対応した。それより前のバージョンでは、JOIN や NOT EXISTS で書き換える。</code></pre>
+
+---
+
+### FROM句
+
+#### JOIN
+
+`JOIN` は、複数のテーブルからデータを結合して、取得するための操作。
+
+```sql
+-- 基本構文
+SELECT 列名
+FROM テーブルA
+JOIN テーブルB
+    ON テーブルA.列名 = テーブルB.列名;
+```
+
+JOIN の種類
+
+| 種類 | 説明 |
+| --- | --- |
+| `INNER JOIN` (内部結合) | 両方のテーブルで一致するデータのみを取得。`JOIN` のみの場合は、デフォルトで `INNER JOIN` となる |
+| `LEFT JOIN` (左外部結合。`LEFT OUTER JOIN` と同じ) | 左側のテーブルのデータはすべて取得し、一致するデータが右側になければ `NULL` が入る |
+| `RIGHT JOIN` (右外部結合。`RIGHT OUTER JOIN` と同じ) | 右側のテーブルのデータはすべて取得し、一致するデータが左側になければ `NULL` が入る |
+| `FULL JOIN` (完全外部結合。`FULL OUTER JOIN` と同じ) | 両方のテーブルのすべてのデータを取得し、一致しない部分には `NULL` が入る |
+| `CROSS JOIN` (直積) | テーブルのすべての組み合わせを取得する。条件がないと、全件 × 全件の結果が返される |
+
+<pre><code class="caution">MySQL は、FULL JOIN に対応していない。LEFT JOIN と RIGHT JOIN を UNION でつないで、同じ結果を得る。
+SQLite は、RIGHT JOIN と FULL JOIN に、バージョン 3.39.0 (2022年6月) から対応している。</code></pre>
+
+```sql
+-- MySQL で FULL JOIN の結果を得る例
+SELECT *
+FROM テーブルA
+LEFT JOIN テーブルB ON テーブルA.列名 = テーブルB.列名
+UNION
+SELECT *
+FROM テーブルA
+RIGHT JOIN テーブルB ON テーブルA.列名 = テーブルB.列名;
+```
+
+<pre><code class="example">SELECT u.name, o.order_id
+FROM users AS u
+INNER JOIN orders AS o
+    ON u.id = o.user_id
+LEFT JOIN payments AS p
+    ON o.id = p.order_id</code></pre>
+
+**JOINのポイント**
+
+- `ON` で結合条件を指定する。
+- エイリアス (別名) を使うと、コードが読みやすくなる。
+- `JOIN` が多くなると、パフォーマンスに影響するため、必要最小限の結合を意識する。
+
+---
+
+### WHERE句
+
+`WHERE` 句で条件を指定して、データを抽出する。
+
+```sql
+-- 基本構文
+SELECT カラム名
+FROM テーブル名
+WHERE 条件式
+```
+
+#### 比較演算子
+
+| 演算子 | 意味 |
+| --- | --- |
+| `=` | 等しい |
+| `<>` | 等しくない (標準)。`!=` も、多くの DBMS で使える |
+| `>` | 左辺は右辺より大きい |
+| `>=` | 左辺は右辺以上 |
+| `<` | 左辺は右辺より小さい |
+| `<=` | 左辺は右辺以下 |
+
+比較演算子は、数値と文字列に対して利用でき、比較結果として `TRUE`、`FALSE`、`UNKNOWN` (`NULL` が絡む比較) のいずれかを返す。<br>
+MySQL と SQLite では、真偽値は実際には整数で、`TRUE`、`FALSE` は、それぞれ 1 と 0 になる。
+
+#### 四則演算
+
+| 演算子 | 意味 |
+| --- | --- |
+| `+` | 加算 |
+| `-` | 減算 |
+| `*` | 乗算 |
+| `/` | 除算 |
+| `MOD(x, y)` | 剰余 (標準) |
+| `%` | 剰余 (多くの DBMS で使えるが、標準ではない) |
+| `DIV` | 除算 (整数)。MySQL のみ |
+
+<pre><code class="caution">整数同士の / の結果は、DBMS によって違う。5 / 2 は、MySQL では 2.5 になり、SQLite では 2 になる (標準 SQL では、処理系によって決まる)。小数の結果がほしいときは、CAST で型を変えるか、小数で書く。</code></pre>
+
+#### 複数の条件で検索する
+
+| 演算子 | 意味 |
+| --- | --- |
+| `AND` | いずれも真 |
+| `OR` | いずれかが真 |
+| `NOT` | 否定 |
+
+<pre><code class="example">SELECT * 
+FROM city
+WHERE CountryCode = 'JPN'
+AND Population &gt; 2000000;</code></pre>
+
+CountryCode が 'JPN' かつ Population が 200万より大きい。
+
+<pre><code class="caution">AND は OR より先に評価される。両方を混ぜるときは、丸括弧で、評価の順序を明示する。
+&&、||、!、XOR は、MySQL の独自の書き方で、標準 SQL にはない。特に || は、MySQL では OR の意味になるが、標準 SQL と SQLite では、文字列の連結になる。AND、OR、NOT を使う方が安全である。</code></pre>
+
+#### あいまい検索
+
+文字列の一部を任意の文字で検索する。
+
+| 記号 | 意味 |
+| --- | --- |
+| `%` | 任意の文字列 (0文字以上) |
+| `_` | 任意の1文字 (1文字のみ) |
+
+```sql
+WHERE カラム名 LIKE '文字列'
+```
+
+<pre><code class="example">SELECT *
+FROM city
+WHERE Name LIKE 'Tok%'</code></pre>
+
+<pre><code class="tips">前方一致 (Tok%) は、インデックスを使えることが多い。先頭に % が付く検索 (%kyo) は、インデックスが使われにくく、遅くなりやすい。</code></pre>
+
+#### ある範囲の値を検索する
+
+```sql
+WHERE カラム名 BETWEEN 値1 AND 値2;
+```
+
+値1 以上、値2 以下の範囲になる (両端を含む)。
+
+#### 値がリストに一致するレコードを検索する
+
+```sql
+WHERE カラム名 IN (値1, 値2, ...);
+```
+
+#### NULLのレコード
+
+```sql
+-- 値が空のレコード
+WHERE カラム名 IS NULL;
+
+-- 値が空ではないレコード
+WHERE カラム名 IS NOT NULL;
+```
+
+<pre><code class="caution">NULL は、= や != では比較できない。WHERE カラム名 = NULL は、常に偽 (正確には、NULL) になり、何も返らない。必ず IS NULL か IS NOT NULL を使う。</code></pre>
+
+---
+
+### GROUP BY句
+
+`GROUP BY` は、同じ値を持つ行をまとめてグループ化し、集計関数などで集計を行うために用いる。
+
+```sql
+GROUP BY カラム名;
+```
+
+<pre><code class="example">SELECT continent, AVG(population)
+FROM country
+GROUP BY continent</code></pre>
+
+大陸ごとの人口の平均。
+
+<pre><code class="caution">GROUP BY を使う際は、SELECT 句には GROUP BY に含まれる列か、集計関数しか書けない (標準 SQL の規則)。
+MySQL 5.7 以降の既定では、この規則に違反すると、エラーになる (sql_mode の ONLY_FULL_GROUP_BY が有効なため)。SQLite は、違反してもエラーにならず、どの行の値が返るかが決まっていないので、注意する。</code></pre>
+
+#### 複数列のグループ化
+
+<pre><code class="example">SELECT EXTRACT(YEAR FROM order_date) AS order_year,
+       EXTRACT(MONTH FROM order_date) AS order_month,
+       SUM(amount) AS total
+FROM sales
+GROUP BY EXTRACT(YEAR FROM order_date), EXTRACT(MONTH FROM order_date);</code></pre>
+
+〇年〇月ごとに合計を抽出。
+
+<pre><code class="tips">SQLite には EXTRACT がないので、strftime('%Y', order_date) のように書く。MySQL では、YEAR(order_date) も使える。</code></pre>
+
+---
+
+### HAVING句
+
+`HAVING` は、`GROUP BY` でグループ化した後の、集計結果に対して、条件を指定する。
+
+| 句 | 絞り込む対象 | 集計関数 |
+| --- | --- | --- |
+| `WHERE` | グループ化する前の、行 | 使えない |
+| `HAVING` | グループ化した後の、グループ | 使える |
+
+```sql
+-- 基本構文
+SELECT カラム名, 集計関数
+FROM テーブル名
+GROUP BY カラム名
+HAVING 集計結果の条件;
+```
+
+<pre><code class="example">SELECT continent, AVG(population) AS avg_pop
+FROM country
+GROUP BY continent
+HAVING AVG(population) &gt; 10000000;</code></pre>
+
+平均人口が 1,000万を超える大陸だけを取得する。
+
+<pre><code class="tips">行そのものに対する条件は、WHERE に書く方が、グループ化する行が減るため、効率がよい。HAVING には、集計結果に対する条件だけを書く。</code></pre>
+
+---
+
+### ORDER BY句
+
+`SELECT` 文の結果を並び替える。
+
+```sql
+-- 基本構文
+ORDER BY カラム名 [ASC | DESC];
+```
+
+デフォルトで `ASC` (昇順) となっているので、降順にしたい場合は `DESC` を指定する。
+
+#### 複数の条件で並び替え
+
+<pre><code class="example">SELECT name, department, salary
+FROM employees
+ORDER BY department ASC, salary DESC;</code></pre>
+
+1. 部署ごとに昇順で並び替え。
+2. 同じ部署で、給料 (salary) が高い順に並び替え。
+
+<pre><code class="tips">標準 SQL では、NULL を先頭と末尾のどちらに並べるかは、DBMS によって決まる。MySQL と SQLite では、NULL は最小の値として扱われ、昇順では、先頭に並ぶ。
+NULLS FIRST / NULLS LAST で指定できる DBMS もある (SQLite は 3.30.0 以降)。MySQL は対応していないので、ORDER BY 列名 IS NULL, 列名 のように書いて、NULL を末尾に回す。</code></pre>
+
+---
+
+### FETCH FIRST句とLIMIT句
+
+取得する件数を制限する。標準 SQL (SQL:2008 以降) では、`OFFSET` と `FETCH FIRST` を使う。
+
+```sql
+-- 基本構文
+OFFSET 開始位置 ROWS
+FETCH FIRST 件数 ROWS ONLY;
+```
+
+| 書き方 | 内容 |
+| --- | --- |
+| `FETCH FIRST 5 ROWS ONLY` | 先頭から 5件を取得 |
+| `OFFSET 10 ROWS FETCH FIRST 5 ROWS ONLY` | 先頭の 10件を飛ばして、5件を取得 |
+
+<pre><code class="example">SELECT name, salary
+FROM employees
+ORDER BY salary DESC
+FETCH FIRST 5 ROWS ONLY;</code></pre>
+
+給料の高い順に、上位 5件を取得する。
+
+**LIMIT句**
+
+MySQL と SQLite (ほかに PostgreSQL など) では、標準ではない `LIMIT` で、同じことを書く。
+
+```sql
+LIMIT [開始位置,] 件数;
+```
+
+| 書き方 | 内容 |
+| --- | --- |
+| `LIMIT 5` | 先頭から 5件を取得 |
+| `LIMIT 10, 5` | 開始位置 10 (0 から数える) から 5件を取得 |
+| `LIMIT 5 OFFSET 10` | 上と同じ。件数と開始位置を、名前付きで書く |
+
+<pre><code class="caution">MySQL と SQLite は、FETCH FIRST に対応していないので、LIMIT を使う。
+OFFSET、FETCH FIRST、LIMIT は、ORDER BY とセットで使う。並び順を指定しないと、どの行が先頭になるかは、保証されない。</code></pre>
+
+---
+
+## Update: データの更新 (UPDATE) <a id="update" data-name="Update (UPDATE)"></a>
+
+テーブルにある、既存の行の値を変更する。`UPDATE` 文を使う。
+
+### 基本構文
 
 ```sql
 UPDATE テーブル名
@@ -1143,7 +1155,7 @@ WHERE category_id IN (SELECT id FROM categories WHERE name = 'Book');</code></pr
 
 `SET` の右辺には、定数のほか、その行の現在の値を使った式も書ける。
 
-#### 別のテーブルの値で更新
+### 別のテーブルの値で更新
 
 標準 SQL では、`SET` の右辺に、サブクエリを書く。
 
@@ -1161,9 +1173,13 @@ UPDATE ... JOIN (MySQL) や UPDATE ... FROM (PostgreSQL、SQLite) の書き方�
 
 <pre><code class="caution">UPDATE で WHERE を書き忘れると、全行が対象になる。実行する前に、同じ WHERE で SELECT して、対象の行を確認する。</code></pre>
 
-### データの削除 (DELETE)
+---
 
-#### 基本構文
+## Delete: データの削除 (DELETE) <a id="delete" data-name="Delete (DELETE)"></a>
+
+テーブルから、行を削除する。`DELETE` 文を使う。
+
+### 基本構文
 
 ```sql
 DELETE FROM テーブル名
@@ -1179,7 +1195,7 @@ DELETE FROM products WHERE stock = 0 AND created_at &lt; '2025-01-01';</code></p
 <pre><code class="caution">DELETE で WHERE を書き忘れると、全行が削除される。UPDATE と同じく、先に SELECT で確認する。
 他のテーブルの外部キーから参照されている行は、そのままでは削除できない (<a href="#foreign-key">外部キー制約</a>)。</code></pre>
 
-#### DELETE、TRUNCATE、DROP の違い
+### DELETE、TRUNCATE、DROP の違い
 
 データを消す方法は、3つある。
 
@@ -1190,6 +1206,12 @@ DELETE FROM products WHERE stock = 0 AND created_at &lt; '2025-01-01';</code></p
 | `DROP TABLE t` | テーブルごと (定義も消える) | なし | DBMS による。MySQL では、戻せない |
 
 <pre><code class="tips">TRUNCATE は、全行を、まとめて高速に消せる。連番の列の扱いも、DBMS によって違う。SQLite には、TRUNCATE がないので、DELETE FROM テーブル名 を使う。</code></pre>
+
+---
+
+## トランザクションと応用 <a id="advanced" data-name="トランザクション・索引・ビュー"></a>
+
+CRUD の操作をひとまとまりにする、トランザクションと、UPSERT、インデックス、ビューを扱う。
 
 ### トランザクション
 
