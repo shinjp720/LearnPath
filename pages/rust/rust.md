@@ -202,21 +202,35 @@ cargo install ripgrep
 
 ## パッケージ <a id="package" data-name="パッケージ"></a>
 
-Rust のコードは 3階層 (package, crate, module) で管理する。
+Rust のコードは 3階層 (package, crate, module) で管理する。この章では、外側の package から順に、内側の module までを説明する。
 
 ```text
-Cargo package
-│
-├─ library crate
-│   └─ modules...
-│
-└─ binary crate
-     └─ modules...
+workspace (複数の package をまとめる。任意)
+└─ package ........ Cargo.toml が1つ。cargo が扱う単位 (ビルド・テスト・公開)
+    └─ crate ...... rustc がまとめてコンパイルする単位 (lib か bin)
+        └─ module . crate の中を整理する名前空間・公開範囲の境界
+            └─ item (関数・構造体・enum・trait・定数など)
 ```
 
-- package: Cargo プロジェクト全体
-- crate: コンパイル単位
-- module: crate の中を整理する名前空間
+| 知りたいこと | 読む節 |
+| --- | --- |
+| package / crate / module の関係、ファイル配置の約束 | 全体像、ファイル配置とターゲット |
+| Cargo.toml の書き方、依存関係、Cargo.lock | Cargo.toml、依存関係 |
+| 機能の ON / OFF | フィーチャ |
+| `mod`、`use`、`pub` の意味とエラーの原因 | module、可視性 pub、use、つまずきやすい点 |
+| `main.rs` と `lib.rs` の関係 | lib と bin を分ける |
+| 複数の package をまとめて管理したい | ワークスペース |
+| crates.io への公開 | 公開 (publish) |
+
+### 全体像
+
+3つの単位は、それぞれ「誰が扱うか」が違う。
+
+| 単位 | 一言でいうと | 扱うのは | 作り方 | 名前の決まり方 |
+| --- | --- | --- | --- | --- |
+| package | 1つの Cargo.toml で定義される、cargo の管理単位 | cargo | Cargo.toml を置く (`cargo new`) | `[package]` の `name` |
+| crate | コンパイルの単位。1つの crate から、1つの実行ファイルか、ライブラリが生まれる | rustc | crate root のファイルを置く (`lib.rs` / `main.rs` など) | 下の「名前の決まり方」を参照 |
+| module | crate の中を整理する名前空間。公開範囲 (`pub`) の境界にもなる | rustc | `mod` で宣言する | `mod` に書いた名前 |
 
 ```text
 my_app/
@@ -236,14 +250,329 @@ package: my_app
 
 となる。
 
-1つの package には、library crate を最大1つ、binary crate をいくつでも含められる。
+- 1つの package には、library crate を最大1つ、binary crate をいくつでも含められる
+- ただし、crate は最低1つ必要 (何もない package は作れない)
+- crate は、中に module をいくつでも持てる。module の中にさらに module を持つこともできる
 
-### crate root
+「package」は cargo の言葉で、「crate」は rustc の言葉である。普段「クレートを追加する」と言うときは、実際には他人の package の library crate を依存に追加している。1つの package から出てくる library crate は1つだけなので、日常的には package と crate を区別せずに呼ぶことが多い。
+
+#### 名前の決まり方
+
+| 対象 | 名前 |
+| --- | --- |
+| package | `[package]` の `name` |
+| library crate | package 名。`-` は `_` に置き換わる (`my-core` → `my_core`) |
+| `src/main.rs` の binary crate | package 名 (実行ファイル名は `-` のまま。コード上の crate 名は `_`) |
+| `src/bin/foo.rs` の binary crate | `foo` |
+| module | `mod` に書いた名前 (ファイル名と一致させる) |
+
+コード上で `use my_core::greet;` のように書く先頭の名前は、依存先の library crate の名前である。
+
+### ファイル配置とターゲット
+
+cargo は、決まった場所のファイルを見つけて、自動で crate (ターゲット) として扱う。Cargo.toml に何も書かなくても、次の配置の約束に従えば動く。
+
+| 配置 | 種類 | 実行・利用の方法 |
+| --- | --- | --- |
+| `src/lib.rs` | library crate | 他の crate から `use` して使う |
+| `src/main.rs` | binary crate | `cargo run` |
+| `src/bin/foo.rs` | binary crate (`foo`) | `cargo run --bin foo` |
+| `src/bin/foo/main.rs` | binary crate (`foo`)。複数ファイルに分けたいとき | `cargo run --bin foo` |
+| `examples/*.rs` | サンプルコード (それぞれ独立した binary crate) | `cargo run --example foo` |
+| `tests/*.rs` | 結合テスト (1ファイルが1つの crate) | `cargo test` |
+| `benches/*.rs` | ベンチマーク | `cargo bench` |
+| `build.rs` | ビルドスクリプト (ビルドの前に実行される) | 自動 |
+
+```text
+my_app/
+├─ Cargo.toml
+├─ build.rs            ← ビルドスクリプト
+├─ src/
+│   ├─ lib.rs          ← library crate の root
+│   ├─ main.rs         ← binary crate の root
+│   └─ bin/
+│       ├─ simple.rs   ← binary crate
+│       └─ tool/
+│           ├─ main.rs ← binary crate の root
+│           └─ args.rs
+├─ examples/
+│   └─ demo.rs
+├─ tests/
+│   ├─ basic.rs        ← 1ファイルが1つの crate
+│   └─ common/
+│       └─ mod.rs      ← テスト間で共有する補助コード (単独ではテストにならない)
+└─ benches/
+    └─ speed.rs
+```
+
+`tests/` の直下の `.rs` ファイルは、1つずつが別の crate になる。補助コードを共有したいときは、`tests/common/mod.rs` のようにサブディレクトリに置く (直下に置くと、それ自体がテストとして実行される)。
+
+<div class="subtitle2">配置を変えたいとき</div>
+
+crate root の場所や crate 名を変えたいときは、Cargo.toml に `[lib]` や `[[bin]]` を書く。
+
+```toml
+[package]
+name = "my_app"
+default-run = "my_cli"   # binary が複数あるとき、cargo run の対象を決める
+
+[lib]
+name = "my_lib"          # library crate の名前を、package 名とは別にする
+path = "src/lib.rs"
+
+[[bin]]                  # [[ ]] は、同じセクションを複数書ける (配列) という意味
+name = "my_cli"
+path = "src/cli_main.rs"
+
+[[bin]]
+name = "my_server"
+path = "src/server_main.rs"
+```
+
+`src/bin/` に置く方法と使い分けたいときは、「開発」の章の「複数のバイナリクレートを切り替える」も参照。
+
+#### crate の種類
+
+通常は library crate (lib) と binary crate (bin) の2種類だけ考えればよい。
+
+| 種類 | 役割 |
+| --- | --- |
+| library crate | 他の crate から使われるコードの集まり (既定は `rlib` 形式) |
+| binary crate | `fn main` を持ち、実行ファイルになる |
+| proc-macro crate | 手続き型マクロを提供する crate (`[lib]` に `proc-macro = true` を書く)。`derive` を自作するときに使う |
+| `cdylib` / `staticlib` | 他の言語 (C など) から呼び出すための動的・静的ライブラリ (`[lib]` の `crate-type` で指定) |
+
+### package を作る
+
+```bash
+cargo new my_app          # binary 用 (src/main.rs ができる)
+cargo new my_lib --lib    # library 用 (src/lib.rs ができる)
+cargo init                # いまのディレクトリを package にする (--lib も指定できる)
+```
+
+`cargo new` は、Cargo.toml、`src/main.rs` (または `src/lib.rs`)、`.gitignore` を作り、Git のリポジトリも初期化する。<br>
+`src/main.rs` だけの package に、あとから `src/lib.rs` を足すだけで、lib と bin の両方を持つ package になる (Cargo.toml の変更は不要)。
+
+### Cargo.toml (マニフェスト)
+
+package の設定は、ルートにある Cargo.toml (マニフェスト) に書く。主なセクションは次の通り。
+
+| セクション | 役割 |
+| --- | --- |
+| `[package]` | 名前、バージョン、エディションなど、package 自身の情報 |
+| `[dependencies]` | 通常の依存クレート |
+| `[dev-dependencies]` | テスト・ベンチマーク・examples だけで使う依存 |
+| `[build-dependencies]` | `build.rs` (ビルドスクリプト) だけで使う依存 |
+| `[features]` | 任意の機能 (フィーチャ) の定義 |
+| `[lib]` / `[[bin]]` | crate root の場所や crate 名を変えたいときの設定 |
+| `[workspace]` | ワークスペースのルートであることの宣言 |
+| `[profile.*]` | 最適化レベルなど、ビルド設定 |
+| `[lints]` | リント (警告・エラー) の設定 |
+
+```toml
+[package]
+name = "my_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+```
+
+#### [package] の主な項目
+
+| 項目 | 説明 |
+| --- | --- |
+| `name` | package 名。crates.io に公開するときの名前でもある |
+| `version` | バージョン (`主.副.パッチ` の形式。SemVer に従う) |
+| `edition` | 言語の版 (2015 / 2018 / 2021 / 2024) |
+| `rust-version` | このコードをビルドできる、最小の Rust のバージョン |
+| `description` / `license` / `repository` / `readme` | 公開用の情報。crates.io に公開するには、`description` と `license` (または `license-file`) が必要 |
+| `keywords` / `categories` | crates.io での検索用 |
+| `publish` | `false` にすると、`cargo publish` ができなくなる (誤公開の防止) |
+| `default-run` | binary が複数あるときの、`cargo run` の既定の対象 |
+
+`edition` は、言語の仕様を、後方互換を壊す変更を含めて更新するための仕組みで、crate ごとに決まる。edition が違う crate 同士も、問題なく組み合わせられる (自分の crate が 2024 で、依存先が 2018 でもよい)。
+
+### 依存関係
+
+#### 依存の種類
+
+| セクション | 使われる場面 |
+| --- | --- |
+| `[dependencies]` | 通常のビルド。実行ファイルやライブラリに含まれる |
+| `[dev-dependencies]` | テスト、examples、ベンチマーク。利用者には引き継がれない |
+| `[build-dependencies]` | `build.rs` の実行だけ |
+| `[target.'cfg(windows)'.dependencies]` | 特定の OS・環境でだけ必要な依存 |
+
+```toml
+[dependencies]
+serde = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = "0.58"    # Windows のときだけ依存に含まれる
+```
+
+#### 取得元
+
+| 取得元 | 書き方 | 備考 |
+| --- | --- | --- |
+| crates.io | `serde = "1"` | 既定の取得元 |
+| Git | `my_lib = { git = "https://github.com/user/my_lib" }` | `branch` / `tag` / `rev` で指定できる |
+| ローカルのパス | `my_lib = { path = "../my_lib" }` | 自作の package 同士をつなぐ。「path 依存」の節を参照 |
+| path + version | `my_core = { path = "../my_core", version = "0.1.0" }` | 開発中は path、公開時は version が使われる |
+
+追加の方法や Git・path の詳しい書き方は、<a href="#external-crates">外部クレート</a> の章を参照。
+
+#### バージョンの書き方
+
+バージョンは、`主.副.パッチ` の形式で、互換性のない変更があると「主」が上がる (SemVer)。Cargo.toml に書いた `"1.2.3"` は、実際には「1.2.3 以上で、互換性のある範囲」(`^1.2.3`) として扱われる。
+
+| 書き方 | 許可される範囲 |
+| --- | --- |
+| `"1.2.3"` (= `"^1.2.3"`) | 1.2.3 以上、2.0.0 未満 |
+| `"1"` | 1.0.0 以上、2.0.0 未満 |
+| `"0.2.3"` | 0.2.3 以上、0.3.0 未満 (`0.x` は、副が上がると互換性がないものとして扱う) |
+| `"0.0.3"` | 0.0.3 のみ (`0.0.x` は、パッチが上がっても互換性がないものとして扱う) |
+| `"~1.2.3"` | 1.2.3 以上、1.3.0 未満 |
+| `"=1.2.3"` | 1.2.3 に固定 |
+| `">=1.2, <1.5"` | 範囲を直接指定 |
+
+#### Cargo.lock
+
+Cargo.toml が「このバージョンの範囲でよい」という希望なら、Cargo.lock は「実際に選ばれたバージョン」の記録である。ビルドのとき、Cargo.lock があればその通りに、なければ範囲の中で最新のものを選んで、Cargo.lock を作る。
+
+| 項目 | 内容 |
+| --- | --- |
+| 作られるタイミング | 初回のビルド (`cargo build` / `cargo check` など) |
+| 記録されるもの | 間接的な依存を含む、すべての依存のバージョンと取得元 |
+| 手で編集するか | しない。`cargo update` などの cargo のコマンドで更新する |
+| コミットするか | アプリケーション (binary) はコミットして、ビルドの再現性を保つ。ライブラリでも、CI の再現性のためにコミットしてよい (ライブラリを利用する側では、依存先の Cargo.lock は無視される) |
+
+| コマンド | 説明 |
+| --- | --- |
+| `cargo update` | すべての依存を、Cargo.toml が許す範囲で最新にする |
+| `cargo update -p serde` | `serde` だけを更新する |
+| `cargo update -p serde --precise 1.0.200` | `serde` を指定したバージョンにする |
+
+#### 依存の別名
+
+package 名と違う名前で、コードの中から使いたいときは、`package` で元の名前を指定する。
+
+```toml
+[dependencies]
+json = { package = "serde_json", version = "1" }
+```
+
+```rust
+// serde_json を json という名前で使える
+let v: json::Value = json::from_str("{}").unwrap();
+```
+
+#### 依存関係を調べる
+
+| コマンド | 説明 |
+| --- | --- |
+| `cargo tree` | 依存関係をツリーで表示する |
+| `cargo tree -i serde` | `serde` に依存しているものを逆向きにたどる (なぜこの crate が入っているかを調べる) |
+| `cargo tree -d` | 複数のバージョンが混在している依存を表示する |
+| `cargo tree -e features` | フィーチャも含めて表示する |
+
+### フィーチャ
+
+`[features]` で、コンパイル時に切り替えられる機能を定義する。使う人が必要な機能だけを選べるようにして、依存やビルド時間を減らすための仕組みである。
+
+#### 定義する
+
+オプションの依存 (`optional = true`) は、フィーチャを有効にしたときだけビルドされる。
+
+```toml
+[features]
+default = ["json"]          # 何も指定しなければ有効になる
+json = ["dep:serde_json"]   # json を有効にすると serde_json も有効になる
+full = ["json", "yaml"]     # 他のフィーチャをまとめる
+yaml = []                   # 依存を持たない、コードの切り替えだけのフィーチャ
+
+[dependencies]
+serde_json = { version = "1", optional = true }
+```
+
+```rust
+#[cfg(feature = "json")]
+pub fn to_json() { /* json が有効なときだけコンパイルされる */ }
+
+#[cfg(not(feature = "json"))]
+pub fn to_json() { /* 無効なときの代わりの実装 */ }
+
+if cfg!(feature = "json") { /* 式として、実行時に分岐したいとき (どちらのコードもコンパイルはされる) */ }
+```
+
+`cfg(...)` は、条件を満たさない部分を、コンパイルの対象から外す。`cfg!(...)` は、条件を `true` / `false` の値にするだけである。
+
+#### 有効にする
+
+<div class="subtitle2">自分のビルドで指定する</div>
+
+```bash
+cargo build --features json        # フィーチャを有効にしてビルド
+cargo build --no-default-features  # default を無効にしてビルド
+cargo build --all-features         # すべてのフィーチャを有効にしてビルド
+```
+
+<div class="subtitle2">依存先のフィーチャを指定する</div>
+
+```toml
+[dependencies]
+my_core = { path = "../my_core", features = ["json"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
+```
+
+#### 依存のフィーチャを引き継ぐ
+
+自分のフィーチャを有効にしたときに、依存先のフィーチャも有効にしたいときは、`パッケージ名/フィーチャ名` と書く。
+
+```toml
+[features]
+derive = ["serde/derive"]      # derive を有効にすると、serde の derive も有効になる
+std = ["serde?/std"]           # ? は、serde が有効なときだけ、serde の std を有効にする
+
+[dependencies]
+serde = { version = "1", optional = true }
+```
+
+`dep:` を一度も使っていないオプションの依存は、同じ名前のフィーチャが自動で作られる (暗黙のフィーチャ)。`dep:serde` のように1か所でも `dep:` を使うと、この暗黙のフィーチャは作られなくなり、`[features]` に書いた名前だけが公開される。依存の名前をそのままフィーチャ名にしたくないときは `dep:` を使う。
+
+#### 設計の考え方
+
+フィーチャは足し算で、有効にすることはあっても、他のクレートが有効にしたものを無効にすることはできない (複数の crate が、同じ依存の別々のフィーチャを要求すると、合算されて1回だけビルドされる。「ワークスペース」の「フィーチャの統合」の節を参照)。そのため、フィーチャは「あると機能が増える」形で設計する。
+
+- 同時に有効にできない (排他的な) フィーチャは作らない。合算されたときに壊れるため
+- フィーチャを有効にしても、公開 API が削られるような設計にしない
+- 組み合わせでビルドが壊れていないか、`--no-default-features` と `--all-features` の両方で確認しておく
+
+### module
+
+module は、crate の中を整理するための名前空間で、3つの役割を持つ。
+
+| 役割 | 説明 |
+| --- | --- |
+| 整理 | 関連するコードを、名前のついた単位にまとめる |
+| 名前の衝突を避ける | 別の module なら、同じ名前の関数や型を作れる (`crate::a::run` と `crate::b::run`) |
+| 公開範囲を決める | 要素は、既定では module の外から見えない。見せたいものにだけ `pub` を付ける |
+
+ファイルシステムにたとえると分かりやすい。module はディレクトリ、`pub` なしの要素は「その中の人しか触れないファイル」、パスの `crate::` は `/`、`self::` は `./`、`super::` は `../` にあたる。
+
+#### crate root
 
 crate には必ず根 (root) があり、library crate であれば lib.rs が、binary crate であれば main.rs が root となる。<br>
 `src/bin/` 配下の各 `.rs` ファイルも、それぞれ独立した binary crate の root になる。
 
-### mod モジュール名 により 子 module を宣言する
+root の module には名前がなく、パスの上では `crate` と書く。すべての module は、この root から枝分かれした木の一部になる。
+
+#### mod で子 module を宣言する
 
 例えば lib.rs における `mod search;` は、この module の中に search という module がある、という宣言になる。
 
@@ -257,9 +586,19 @@ crate
 └─ search
 ```
 
-### 同名の .rs とディレクトリを作って 子 module を定義する
+重要なのは、`mod` が「宣言」だということである。ファイルを置いただけでは、module は存在しない。`mod search;` と書かれてはじめて、コンパイラが `search` の本体を探して読み込み、木に登録する。
 
-子 module を定義するには、このようにファイルとディレクトリを作って、
+#### 子 module の本体の置き場所
+
+`mod search;` の本体は、次のいずれかの形で書ける。
+
+| 書き方 | 本体の場所 |
+| --- | --- |
+| ファイルに分ける (現在の主流) | `search.rs` |
+| ファイルに分ける (旧来) | `search/mod.rs` |
+| 同じファイルの中に書く (インライン) | `mod search { ... }` |
+
+さらに子 module を持たせるときは、同名の .rs とディレクトリを並べて、
 
 ```text
 src/
@@ -274,13 +613,6 @@ src/
 mod search;
 ```
 
-```text
-crate
-└─ search
-```
-
-さらに
-
 ```rust
 // search.rs
 mod file;
@@ -294,7 +626,7 @@ crate
 
 となる。
 
-### mod.rs を使う旧来の書き方
+<div class="subtitle2">mod.rs を使う旧来の書き方</div>
 
 ```text
 src/
@@ -304,9 +636,41 @@ src/
     └─ file.rs
 ```
 
-どちらの書き方でも同じ module 構造になる。現在は `search.rs` と `search/` を並べる形が主流で、ファイル名だけでどの module か分かりやすい。
+どちらの書き方でも同じ module 構造になる。現在は `search.rs` と `search/` を並べる形が主流で、ファイル名だけでどの module か分かりやすい (エディタのタブが `mod.rs` だらけにならない)。
 
-### module ツリーの全体像
+#### mod 宣言とファイルの対応
+
+`mod x;` と書くと、コンパイラは、宣言を書いたファイルの場所から決まる位置で `x` の本体を探す。
+
+| `mod x;` を書いた場所 | 探されるファイル |
+| --- | --- |
+| `lib.rs` / `main.rs` (crate root) | `src/x.rs` または `src/x/mod.rs` |
+| `src/a.rs` | `src/a/x.rs` または `src/a/x/mod.rs` |
+| `src/a/mod.rs` | `src/a/x.rs` または `src/a/x/mod.rs` |
+
+「子 module のファイルは、親 module と同じ名前のディレクトリの下に置く」と覚えるとよい。crate root だけは、`lib.rs` が `src/` 直下にあるので、子も `src/` 直下に置く。
+
+- `x.rs` と `x/mod.rs` が両方あるとエラー (E0761) になる
+- どちらもないとエラー (E0583: file not found for module) になる
+- 例外的に、`#[path = "other/place.rs"] mod x;` でファイルの場所を直接指定できる。ただし、読みにくくなるので、通常は使わない
+
+#### インライン module
+
+ファイルを分けずに、`{ }` で本体を直接書くこともできる。
+
+```rust
+// lib.rs
+mod config {
+    pub struct Config {
+        pub verbose: bool,
+    }
+}
+```
+
+木の上では、ファイルに分けた module と同じ扱いになる (この例なら `crate::config`)。テストを書く `#[cfg(test)] mod tests { ... }` が代表的な使い方である。<br>
+インライン module の中で `mod x;` と宣言した場合は、そのインライン module の名前の分だけディレクトリが一段深くなったものとして探される (`lib.rs` の `mod a { mod b; }` なら `src/a/b.rs`)。
+
+#### module ツリーの全体像
 
 module は、crate root を根とした木構造になる。木は `mod` 宣言をたどって作られるもので、ディレクトリの構造がそのまま木になるわけではない。
 
@@ -358,47 +722,18 @@ crate                  ← lib.rs (crate root)
 
 親は必ず1つで、子はいくつでも持てる。同じ親を持つ module (`file` と `text`) を兄弟と呼ぶ。
 
-### mod 宣言とファイルの対応
+#### module のパス (crate / self / super)
 
-`mod x;` と書くと、コンパイラは、宣言を書いたファイルの場所から決まる位置で `x` の本体を探す。
-
-| `mod x;` を書いた場所 | 探されるファイル |
-| --- | --- |
-| `lib.rs` / `main.rs` (crate root) | `src/x.rs` または `src/x/mod.rs` |
-| `src/a.rs` | `src/a/x.rs` または `src/a/x/mod.rs` |
-| `src/a/mod.rs` | `src/a/x.rs` または `src/a/x/mod.rs` |
-
-「子 module のファイルは、親 module と同じ名前のディレクトリの下に置く」と覚えるとよい。crate root だけは、`lib.rs` が `src/` 直下にあるので、子も `src/` 直下に置く。
-
-- `x.rs` と `x/mod.rs` が両方あるとエラー (E0761) になる
-- どちらもないとエラー (E0583: file not found for module) になる
-
-### インライン module
-
-ファイルを分けずに、`{ }` で本体を直接書くこともできる。
-
-```rust
-// lib.rs
-mod config {
-    pub struct Config {
-        pub verbose: bool,
-    }
-}
-```
-
-木の上では、ファイルに分けた module と同じ扱いになる (この例なら `crate::config`)。テストを書く `#[cfg(test)] mod tests { ... }` が代表的な使い方である。<br>
-インライン module の中で `mod x;` と宣言した場合は、そのインライン module の名前の分だけディレクトリが一段深くなったものとして探される (`lib.rs` の `mod a { mod b; }` なら `src/a/b.rs`)。
-
-### module のパス (crate / self / super)
-
-木の上の別の module を指すときは、起点を決めてパスを書く。
+木の上の別の module や要素を指すときは、起点を決めてパスを書く。
 
 | 書き出し | 起点 | `search/text.rs` からの例 |
 | --- | --- | --- |
-| `crate::` | 自分の crate の root | `crate::config::Config` |
+| `crate::` | 自分の crate の root (絶対パス) | `crate::config::Config` |
 | `self::` | 今いる module | `self::helper` |
 | `super::` | 1つ上の親 module | `super::file` |
-| `crate 名::` | 別の crate (自作の lib など) | `my_app::util` |
+| `crate 名::` | 別の crate (依存先や、自作の lib など) | `my_app::util` |
+| `::crate 名::` | 同上。同名の module があるときに、外部の crate であることを明示する | `::serde::Serialize` |
+| 名前だけ | 今いる module (または `use` で持ってきた名前) | `helper()` |
 
 `super::super::` のように重ねると、さらに上の祖先をたどれる。
 
@@ -408,30 +743,18 @@ use crate::config::Config; // root から数える。この module を移動し�
 use super::file;           // 親 (crate::search) の子、つまり兄弟の file
 ```
 
-近い module (親・兄弟) には `super::`、離れた module には `crate::` を使うと読みやすい。
+近い module (親・兄弟) には `super::`、離れた module には `crate::` を使うと読みやすい。<br>
+`crate::` は、module を別の場所に移動しても、パスを書き換えなくて済む。`super::` は、親子の関係が変わらない限り、親ごと移動しても書き換えなくて済む。
 
-### 可視性 pub と use
+#### 可視性 pub
 
-module の中の要素は、既定では非公開で、定義された module とその子 module の中でしか使えない。外から使わせたいものには `pub` を付ける。
+module の中の要素は、既定では非公開で、定義された module とその子孫の module の中でしか使えない。外から使わせたいものには `pub` を付ける。
 
 ```rust
 // lib.rs
 mod search;           // 非公開の module (クレートの外からは見えない)
 pub mod util;         // 公開する module
-
-pub use search::find; // search::find (search 内で pub fn として宣言されている前提) を crate 直下に再公開する
 ```
-
-`pub(crate)` を付けると、同じクレートの中だけに公開できる。<br>
-使う側では `use` でパスを短縮できる。
-
-```rust
-use my_app::util::helper; // main.rs などから、自作の lib.rs の要素を使う
-use crate::search::find;  // 自分のクレートの root から数えたパス
-use super::config;        // 1つ上の module から数えたパス
-```
-
-### 可視性とツリー
 
 `pub` のない要素は、定義された module と、その子孫の module から見える。つまり、子から親の非公開な要素は使えるが、親から子の非公開な要素は使えない。
 
@@ -463,20 +786,119 @@ pub fn read() {
 | `pub(crate)` | 同じ crate の中 |
 | `pub` | crate の外 (ただし、そこまでの経路の module もすべて公開されている場合) |
 
-crate の外から使えるのは、root から `pub mod` でつながった `pub` な要素だけである。非公開の module の中に `pub fn` があっても、そのままでは外から辿れない。その場合は先に出てきた `pub use` で再公開する。<br>
+crate の外から使えるのは、root から `pub mod` でつながった `pub` な要素だけである。非公開の module の中に `pub fn` があっても、そのままでは外から辿れない。その場合は、後述の `pub use` で再公開する。<br>
 同じ crate の中では、root 直下の非公開 module (`mod config;`) も、すべての module から見える。root の子は、root の子孫、つまり crate 全体から見えるため。
 
-### よくある間違い
+<div class="subtitle2">要素ごとの可視性のルール</div>
+
+| 要素 | 既定 | 備考 |
+| --- | --- | --- |
+| 関数・構造体・enum・定数・module | 非公開 | `pub` を付ける |
+| 構造体のフィールド | 非公開 | 構造体が `pub` でも、フィールドは個別に `pub` が必要 (タプル構造体の要素も同じ) |
+| `impl` のメソッド・関連関数 | 非公開 | `pub fn` にする |
+| enum のバリアント | enum と同じ | enum が `pub` なら、すべてのバリアントとその中身も公開される |
+| trait のメソッド | trait と同じ | trait が `pub` なら、メソッドも公開される。`impl Trait for ...` の中に `pub` は書かない |
+
+フィールドが非公開の構造体は、外の module からは、`Config { ... }` と直接書いて作れない。作り方を関連関数にまとめておくと、中身の不変条件を守れる (カプセル化)。
+
+```rust
+pub struct Port(u16);          // フィールドは非公開
+
+impl Port {
+    pub fn new(n: u16) -> Option<Port> {
+        if n >= 1024 { Some(Port(n)) } else { None } // 範囲のチェックを必ず通る
+    }
+    pub fn get(&self) -> u16 { self.0 }
+}
+```
+
+#### use でパスを短くする
+
+`use` は、長いパスに短い名前を付けて、今のスコープに持ってくる。
+
+```rust
+use my_app::util::helper; // main.rs などから、自作の lib.rs の要素を使う
+use crate::search::find;  // 自分のクレートの root から数えたパス
+use super::config;        // 1つ上の module から数えたパス
+```
+
+| 書き方 | 意味 |
+| --- | --- |
+| `use a::b;` | `a::b` を、`b` という名前で使えるようにする |
+| `use a::b as c;` | 別名 `c` を付ける (名前の衝突を避けるときにも使う) |
+| `use a::{b, c};` | 同じ親のものをまとめて書く |
+| `use a::{self, b};` | `a` 自身と `a::b` を同時に持ってくる |
+| `use a::*;` | `a` の公開要素を、すべて持ってくる (glob)。通常は避けて、テストの `use super::*;` や prelude で使う |
+| `pub use a::b;` | 持ってくるだけでなく、自分の公開 API として再公開する |
+
+<div class="subtitle2">mod と use の違い</div>
+
+初心者が混乱しやすい点なので、役割をはっきり分けておく。
+
+| | `mod` | `use` |
+| --- | --- | --- |
+| 役割 | module を木に登録する (存在を宣言する) | 名前のショートカットを作る |
+| ファイルとの関係 | 本体のファイルを探して読み込む | ファイルとは関係ない |
+| 書く回数 | 1つの module につき、親で1回だけ | 必要な場所ごとに、何回でも |
+| 書かないと | module が存在しない (コンパイルの対象にならない) | 動く (フルパスで書けばよい) |
+
+つまり、`use` は省略できるが、`mod` は省略できない。Python の `import` は「ファイルを探して読み込む」と「名前を持ってくる」を同時に行うが、Rust ではその2つが `mod` と `use` に分かれている。
+
+<div class="subtitle2">use の書き方の慣習</div>
+
+- 関数は、親の module まで `use` して、`fs::read_to_string(...)` のように呼ぶ (どこから来た関数か分かる)
+- 構造体・enum・trait は、そのものを `use` する (`use std::collections::HashMap;`)
+- 同じ名前が衝突するときは、親の module までを使うか、`as` で別名を付ける (`use std::io::Result as IoResult;`)
+- `use` は、関数の中にも書ける (その中だけで有効)。rustfmt が並び順を整える
+
+#### pub use で公開 API を設計する
+
+内部の module の構造と、利用者に見せたい構造は、別にできる。`pub use` で再公開すると、内部の構造を変えても、利用者のコードを壊さずに済む。
+
+```rust
+// lib.rs
+mod error;      // どちらも非公開 (内部の構造)
+mod parser;
+
+pub use error::Error;     // my_lib::Error として公開
+pub use parser::parse;    // my_lib::parse として公開
+```
+
+```rust
+// 利用する側
+use my_lib::{parse, Error};   // my_lib::parser::parse のように深く書かなくてよい
+```
+
+利用者は `parser` という module の存在を知らなくてよく、後から `parser` を `parser/` に分割しても影響を受けない。標準ライブラリの prelude も、この仕組みで、よく使う型を `use` なしで使えるようにしている。自作のライブラリでも、よく使うものをまとめて再公開する `pub mod prelude { pub use ...; }` を用意することがある。
+
+#### つまずきやすい点
+
+<div class="subtitle2">エラーから原因をたどる</div>
+
+| エラー | 意味 | 主な原因 |
+| --- | --- | --- |
+| E0432 (unresolved import) | `use` の先が見つからない | `mod` 宣言を書き忘れた、パスの綴り間違い、依存を Cargo.toml に追加していない |
+| E0433 (failed to resolve) | パスの途中が見つからない | 上と同じ。`use` していない module や crate の名前を使った |
+| E0603 (private) | 非公開の module・関数・型を使おうとした | `pub` を付け忘れた。または、途中の module が非公開 |
+| E0616 (private field) | 非公開のフィールドに触れた | フィールドに `pub` がない。関連関数経由で作る・読む設計にする |
+| E0624 (private method) | 非公開のメソッドを呼んだ | メソッドに `pub` がない |
+| E0583 | `mod x;` の本体のファイルが見つからない | ファイル名・場所が、`mod` 宣言の位置と合っていない |
+| E0761 | `x.rs` と `x/mod.rs` の両方がある | どちらかを削除する |
+
+<div class="subtitle2">エラーにならない間違い</div>
 
 - `mod` 宣言を書き忘れる<br>
   ファイルを置いただけでは module にならず、コンパイルの対象にならない (エラーも出ない)。`use` で参照したときに、はじめて「見つからない」というエラーになる
 - ファイル名・ディレクトリ名が module 名と違う<br>
   `mod search;` に対して `src/searching.rs` を置いても見つからない (E0583)
-- `search.rs` と `search/mod.rs` の両方を作る (E0761)
 - `main.rs` にも `mod search;` と書いてしまう<br>
-  次の節の通り、lib 側とは別の module として二重に作られる
+  次の節の通り、lib 側とは別の module として二重に作られる (エラーにならず、警告 (未使用) だけが増えることがある)
+- 同じ型なのに、型が一致しないと言われる<br>
+  lib 側と bin 側で、同じファイルを別々に `mod` したときに起こる。型が別物として扱われている
 
-### crate ごとにツリーは別になる
+### lib と bin を分ける
+
+#### crate ごとにツリーは別になる
 
 `lib.rs` と `main.rs` は、それぞれが別の crate の root で、別々の木を持つ。
 
@@ -522,66 +944,41 @@ cargo install cargo-modules
 cargo modules structure --lib   # library crate の module ツリーを表示する
 ```
 
-### バイナリクレートとライブラリクレート
+#### 薄い main.rs にする
 
 バイナリクレートとライブラリクレートを分割する設計にすることで、エントリーポイントの変更が容易になり、結合テストが書きやすくなる。<br>
 また、ビルド・コンパイルの高速化が期待でき、汎用的で拡張性の高い設計となる。
 
-### Cargo.toml (マニフェスト)
+ロジックはすべて lib.rs 側に置き、`main.rs` には、引数の受け取りと、エラーの表示だけを書く。
 
-package の設定は、ルートにある Cargo.toml (マニフェスト) に書く。主なセクションは次の通り。
-
-| セクション | 役割 |
-| --- | --- |
-| `[package]` | 名前、バージョン、エディションなど、package 自身の情報 |
-| `[dependencies]` | 通常の依存クレート |
-| `[dev-dependencies]` | テスト・ベンチマーク・examples だけで使う依存 |
-| `[build-dependencies]` | `build.rs` (ビルドスクリプト) だけで使う依存 |
-| `[features]` | 任意の機能 (フィーチャ) の定義 |
-| `[lib]` / `[[bin]]` | crate root の場所や crate 名を変えたいときの設定 |
-| `[workspace]` | ワークスペースのルートであることの宣言 |
-| `[profile.*]` | 最適化レベルなど、ビルド設定 |
-| `[lints]` | リント (警告・エラー) の設定 |
-
-```toml
-[package]
-name = "my_app"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
-assert_cmd = "2"
-```
-
-### フィーチャを定義する
-
-`[features]` で、コンパイル時に切り替えられる機能を定義する。オプションの依存 (`optional = true`) は、フィーチャを有効にしたときだけビルドされる。
-
-```toml
-[features]
-default = ["json"]          # 何も指定しなければ有効になる
-json = ["dep:serde_json"]   # json を有効にすると serde_json も有効になる
-full = ["json"]             # 他のフィーチャをまとめる
-
-[dependencies]
-serde_json = { version = "1", optional = true }
+```rust
+// src/lib.rs
+pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    // 本体のロジック (ここをテストする)
+    Ok(())
+}
 ```
 
 ```rust
-#[cfg(feature = "json")]
-pub fn to_json() { /* json が有効なときだけコンパイルされる */ }
+// src/main.rs
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Err(e) = my_app::run(&args) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
 ```
 
-```bash
-cargo build --features json        # フィーチャを有効にしてビルド
-cargo build --no-default-features  # default を無効にしてビルド
-cargo build --all-features         # すべてのフィーチャを有効にしてビルド
+```rust
+// tests/basic.rs (結合テスト。lib を、外部の crate として使う)
+#[test]
+fn run_succeeds() {
+    assert!(my_app::run(&[]).is_ok());
+}
 ```
 
-フィーチャは足し算で、有効にすることはあっても、他のクレートが有効にしたものを無効にすることはできない。そのため、フィーチャは「あると機能が増える」形で設計する。
+`tests/` の各ファイルは、利用者と同じ立場で lib を使う crate なので、`pub` な API だけを通してテストできる (公開 API の使い勝手の確認にもなる)。一方で、`main.rs` の `fn main` は、他の crate から呼び出せないので、直接テストできない。ロジックを lib 側に出しておく理由はここにある。
 
 ### package 同士を組み合わせる (path 依存)
 
@@ -840,6 +1237,25 @@ cargo build -p my_cli   → tokio は fs だけが有効
 
 ### 公開 (publish)
 
+package は、crates.io に公開して、誰でも `cargo add` で使えるようにできる (公開できるのは library crate を持つ package が基本だが、binary も `cargo install` 用に公開できる)。
+
+#### 手順
+
+1. crates.io のアカウントでトークンを作り、`cargo login` で設定する
+2. Cargo.toml に、`description` と `license` (または `license-file`) を書く。`repository` や `readme` も書いておくと、crates.io のページに表示される
+3. `cargo package --list` で、パッケージに含まれるファイルを確認する (不要なファイルは `exclude`、必要なものだけにしたいときは `include` で指定する)
+4. `cargo publish --dry-run` で、事前に確認する (実際に公開はされない)
+5. `cargo publish` で公開する
+
+#### 公開のルール
+
+- パッケージ名は、早い者勝ちで、あとから他人に使われることはない
+- 公開したバージョンは、削除できない。間違えて公開したときは、`cargo yank --version 0.1.0` で、新しく依存に加えられなくなる (すでに Cargo.lock に入っている利用者のビルドは壊れない)。`--undo` で取り消せる
+- 公開すると、docs.rs が自動でドキュメントを生成する。`///` のドキュメントコメントが、そのままドキュメントになる
+- `pub` な要素は、利用者との約束になる。`pub` な関数のシグネチャを変えると、SemVer 上は破壊的変更となり、「主」のバージョンを上げる (`0.x` では「副」を上げる)
+
+#### ワークスペースのメンバーを公開する
+
 ワークスペースのメンバーは、それぞれが独立した package として、crates.io に公開できる。
 
 - 公開しないメンバー (アプリ本体、内部ツールなど) には、`publish = false` を付けておくと、間違って公開することを防げる。
@@ -855,8 +1271,41 @@ cargo build -p my_cli   → tokio は fs だけが有効
 | ロジックを使い回したい、依存やビルドを分けたい、公開する単位を分けたい | ワークスペースにして package を分ける |
 
 - メンバー同士の依存は一方向にする。循環する依存 (`a` が `b` に依存し、`b` が `a` に依存する) は、cargo がエラーにする。
-- 共通のロジックは library crate にして、`main.rs` だけを持つ薄い binary crate から使う構成にすると、見通しが良く、テストもしやすい (前述の「バイナリクレートとライブラリクレート」)。
+- 共通のロジックは library crate にして、`main.rs` だけを持つ薄い binary crate から使う構成にすると、見通しが良く、テストもしやすい (前述の「lib と bin を分ける」)。
 - 細かく分けすぎると、設定や公開の手間が増える。まずは「ロジックの library」と「入口の binary」の2つから始めて、必要になったら分ける。
+
+### まとめ
+
+#### 名前は、どこで決まるか
+
+| コード上の名前 | 決まる場所 |
+| --- | --- |
+| package 名 | Cargo.toml の `[package]` の `name` |
+| library crate 名 | package 名 (`-` は `_`)。`[lib]` の `name` で変更できる |
+| binary crate 名 | `main.rs` なら package 名、`src/bin/foo.rs` なら `foo`。`[[bin]]` の `name` で変更できる |
+| 依存 crate 名 | `[dependencies]` に書いた名前 (`package = "..."` で別名にできる) |
+| module 名 | `mod` に書いた名前 |
+| 要素の公開範囲 | `pub` (と `pub(crate)` など) |
+
+#### どこに何を書くか
+
+| やりたいこと | 書く場所 |
+| --- | --- |
+| 依存を追加する | Cargo.toml の `[dependencies]` (`cargo add`) |
+| 他のファイルのコードを、この crate に取り込む | 親の module で `mod x;` (1回だけ) |
+| 長いパスを短くする | `use` (使う場所ごとに) |
+| 外の crate から使えるようにする | root から `pub mod` でつなぎ、`pub` を付ける |
+| 内部の構造を隠して、使いやすい名前で見せる | `pub use` で再公開する |
+| 機能を ON / OFF できるようにする | `[features]` と `#[cfg(feature = "...")]` |
+| 複数の package のバージョンや設定を揃える | ワークスペース (`[workspace.*]`) |
+
+#### 迷ったときの確認
+
+- `mod` を宣言したか。宣言した module のファイルは、規則通りの場所にあるか
+- 外から使うものに、途中の module を含めて、`pub` が付いているか
+- 同じ crate の中なのか、別の crate なのか (別なら、`crate::` ではなく crate 名から始まる)
+- `main.rs` に、lib と同じ `mod` を書いていないか
+- 依存を、Cargo.toml に追加したか。必要なフィーチャは有効か
 
 ---
 
