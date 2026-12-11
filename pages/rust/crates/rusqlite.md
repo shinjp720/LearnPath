@@ -754,7 +754,7 @@ src/
 
 <pre><code class="tips">ポイントは、次の3つ。
 1. SQL は、実行時に決まる (ユーザーが入力する)
-2. 結果は、列名の `Vec<String>` と、値の `Vec<Vec<Value>>` で、汎用的に持つ
+2. 結果は、列名の Vec&lt;String&gt; と、値の Vec&lt;Vec&lt;Value&gt;&gt; で、汎用的に持つ
 3. SELECT の内容に依存した、Rust の構造体は、作らない</code></pre>
 
 ---
