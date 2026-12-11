@@ -69,7 +69,7 @@ rusqlite = { version = "...", features = ["bundled"] }  # cargo add が、バー
 | `backup` | データベースのバックアップ |
 | `blob` | 大きな BLOB の、段階的な読み書き |
 | `functions` | SQL から呼べる、独自の関数 |
-| `hooks` | 更新やコミットのフック |
+| `hooks` | 更新やコミットのフック、SQL の認可 (Authorizer) |
 | `serialize` | データベースを、バイト列として、取り出す・読み込む |
 | `load_extension` | SQLite の拡張機能の読み込み |
 | `vtab` | 仮想テーブル |
@@ -489,6 +489,273 @@ impl FromSql for Status {
 conn.execute("INSERT INTO accounts (status) VALUES (?1)", (Status::Active,))?;
 let status: Status = conn.query_row("SELECT status FROM accounts LIMIT 1", [], |r| r.get(0))?;
 ```
+
+---
+
+## 任意の SELECT の結果を受け取る <a id="dynamic-query" data-name="動的な結果"></a>
+
+ここまでは、`User` のように、**列の数と型が、あらかじめ決まっている**SELECT を、構造体で受け取ってきた。一方、SQL を**実行時に、ユーザーが入力する**アプリ (簡易的な SQLite クライアント、管理ツールなど) では、どんな列が返ってくるか、事前に分からない。この場合は、SELECT ごとに構造体を作るのではなく、**列名と値を、別々に持つ、汎用の結果型**を、1つだけ用意する。
+
+| 用途 | 向いている受け取り方 |
+| --- | --- |
+| SQL が、コードに固定されている | 構造体 (`User::from_row`) |
+| SQL が、実行時に決まる (ユーザー入力など) | 汎用の結果型 (`QueryResult` + `Value`) |
+
+全体の流れは、次のとおり。
+
+| 段階 | 役割 |
+| --- | --- |
+| ユーザー入力 | SELECT 文 |
+| SQL の実行 | 読み取り専用の接続、SQL の制限、実行 |
+| 汎用の結果 | 列名 + 行のデータ |
+| アプリケーション | 表示、加工、JSON への変換など |
+
+### 結果を表す構造体
+
+```rust
+use rusqlite::types::Value;
+
+#[derive(Debug)]
+struct QueryResult {
+    columns: Vec<String>,   // 列名 (SELECT の順)
+    rows: Vec<Vec<Value>>,  // 行ごとの、値の並び
+}
+```
+
+これだけで、列が 1個でも 10個でも、対応できる。
+
+```sql
+SELECT name FROM users;
+SELECT name, age FROM users;
+```
+
+```text
+columns: ["name"]
+rows:    [[Text("Alice")], [Text("Bob")]]
+
+columns: ["name", "age"]
+rows:    [[Text("Alice"), Integer(30)], [Text("Bob"), Null]]
+```
+
+<pre><code class="tips">列名は、重複することがある (`SELECT a.id, b.id FROM ...` など)。そのため、列名と値の対応を `HashMap` で持たずに、`Vec` で持つ。</code></pre>
+
+### Value (汎用の値)
+
+`rusqlite::types::Value` は、SQLite の値を、**型を決めずに受け取る** enum。
+
+| SQLite の値 | `Value` |
+| --- | --- |
+| `NULL` | `Value::Null` |
+| `INTEGER` | `Value::Integer(i64)` |
+| `REAL` | `Value::Real(f64)` |
+| `TEXT` | `Value::Text(String)` |
+| `BLOB` | `Value::Blob(Vec<u8>)` |
+
+`row.get::<_, Value>(i)?` で、どの型の列でも、エラーにならずに取り出せる (`NULL` も受けられる)。型が決まっている場合に起きる `InvalidColumnType` を、気にしなくてよい。
+
+### 汎用の実行関数
+
+```rust
+use rusqlite::{Connection, Error, Result};
+use rusqlite::types::Value;
+
+#[derive(Debug)]
+struct QueryResult {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+    truncated: bool, // max_rows で、打ち切ったか
+}
+
+fn execute_select(conn: &Connection, sql: &str, max_rows: usize) -> Result<QueryResult> {
+    let mut stmt = conn.prepare(sql)?;
+
+    // データベースを書き換えるステートメントは、拒否する
+    if !stmt.readonly() {
+        return Err(Error::InvalidQuery);
+    }
+
+    // 列名 (先に取り出して、所有する String にしておく)
+    let columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+    let column_count = columns.len();
+
+    let mut rows = stmt.query([])?;
+    let mut result_rows = Vec::new();
+    let mut truncated = false;
+
+    while let Some(row) = rows.next()? {
+        // 最大の行数を超えたら、そこで打ち切る
+        if result_rows.len() >= max_rows {
+            truncated = true;
+            break;
+        }
+
+        let mut values = Vec::with_capacity(column_count);
+        for i in 0..column_count {
+            values.push(row.get::<_, Value>(i)?);
+        }
+        result_rows.push(values);
+    }
+
+    Ok(QueryResult { columns, rows: result_rows, truncated })
+}
+```
+
+```rust
+use rusqlite::{Connection, OpenFlags};
+
+fn main() -> rusqlite::Result<()> {
+    // 読み取り専用で開く
+    let conn = Connection::open_with_flags("app.db", OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+
+    let result = execute_select(&conn, "SELECT name, age FROM users", 1000)?;
+
+    println!("列: {:?}", result.columns);
+    for row in &result.rows {
+        println!("{:?}", row);
+    }
+    if result.truncated {
+        println!("(最大の行数で、打ち切った)");
+    }
+
+    Ok(())
+}
+```
+
+```text
+列: ["name", "age"]
+[Text("Alice"), Integer(30)]
+[Text("Bob"), Null]
+```
+
+`query_map` ではなく、`query` + `next()` を使っているのは、**途中で抜けられる**から (最大の行数で、打ち切れる)。
+
+### 値の表示と、JSON への変換
+
+`Value` は、`match` で、型ごとに処理する。
+
+```rust
+fn format_value(value: &Value) -> String {
+    match value {
+        Value::Null => "NULL".to_string(),
+        Value::Integer(v) => v.to_string(),
+        Value::Real(v) => v.to_string(),
+        Value::Text(v) => v.clone(),
+        Value::Blob(v) => format!("<BLOB {} bytes>", v.len()),
+    }
+}
+```
+
+`serde_json` を使うと、結果を JSON にできる。BLOB は、そのままでは JSON にできないため、16進数の文字列にしている。
+
+```rust
+fn to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Integer(v) => (*v).into(),
+        // NaN や 無限大は、JSON で表せないため、null にする
+        Value::Real(v) => serde_json::Number::from_f64(*v)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        Value::Text(v) => v.clone().into(),
+        Value::Blob(v) => v.iter().map(|b| format!("{b:02x}")).collect::<String>().into(),
+    }
+}
+
+let json = serde_json::json!({
+    "columns": result.columns,
+    "rows": result.rows.iter()
+        .map(|row| row.iter().map(to_json).collect::<Vec<_>>())
+        .collect::<Vec<_>>(),
+});
+println!("{}", serde_json::to_string_pretty(&json)?);
+```
+
+<pre><code class="tips">列名が重複することがあるため、行を「列名をキーにしたオブジェクト」にすると、同じ名前の列が、上書きされて消える。重複を気にするなら、上の例のように、列名と行を、別々の配列にする。</code></pre>
+
+### SQL の制限
+
+ユーザーが SQL を自由に入力できる、ということは、意図しない操作を、実行されるおそれがある、ということ。「パラメータで値を渡す」(前述) は、**SQL の形が決まっている**場合の対策で、この用途では、別の方法で制限する。
+
+| 方法 | 内容 |
+| --- | --- |
+| `OpenFlags::SQLITE_OPEN_READ_ONLY` | 接続自体を、読み取り専用にする。データベースの書き換えを、確実に防ぐ |
+| `stmt.readonly()` | **データベースを書き換えないステートメントか**を判定する |
+| Authorizer (`hooks`) | SQL の準備のときに、操作ごとに、許可・拒否を決める |
+
+`readonly()` は、「書き換えないか」の判定であって、**SELECT だけを許可する機能ではない**。たとえば、読み取り専用の PRAGMA なども、`true` になりうる。厳密に制限するなら、Authorizer を使う。
+
+```toml
+[dependencies]
+rusqlite = { version = "...", features = ["bundled", "hooks"] }
+```
+
+```rust
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+// SELECT と、列の読み取りだけを許可する (それ以外は、すべて拒否)
+conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+    AuthAction::Select | AuthAction::Read { .. } => Authorization::Allow,
+    // 関数は、安全なものだけを、許可リストで指定する
+    AuthAction::Function { function_name }
+        if ["count", "sum", "avg", "min", "max", "length", "lower", "upper"]
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(function_name)) =>
+    {
+        Authorization::Allow
+    }
+    _ => Authorization::Deny,
+}));
+
+// 拒否された操作を含む SQL は、prepare の時点でエラーになる
+let result = execute_select(&conn, "SELECT name FROM users", 1000)?;
+```
+
+<pre><code class="caution">Authorizer は、`prepare` の前に、設定しておく。
+hooks の API は、バージョンによって、型や名前が変わることがある。使っているバージョンの docs.rs で確認する。</code></pre>
+
+### 負荷への対策
+
+SQL の内容によっては、読み取りだけでも、大量のメモリや時間を使う。
+
+```sql
+SELECT *
+FROM users AS a
+CROSS JOIN users AS b
+CROSS JOIN users AS c;
+```
+
+| 対策 | 目的 | 方法 |
+| --- | --- | --- |
+| 読み取り専用の接続 | データベースの書き換えを防ぐ | `SQLITE_OPEN_READ_ONLY` |
+| Authorizer | SELECT 以外の操作を拒否する | `hooks` フィーチャー |
+| 最大の行数 | メモリの大量消費を防ぐ | 上の `max_rows` |
+| 実行時間の制限 | 重い SQL を、中断する | 別のスレッドから、`get_interrupt_handle()` で得たハンドルの `interrupt()` を呼ぶ |
+| 拡張機能の制限 | 意図しない機能の実行を防ぐ | `load_extension` フィーチャーを、有効にしない |
+
+<pre><code class="caution">上のサンプルは、結果を、すべて `Vec` に入れる。大きな結果には向かない。大量のデータを扱うときは、ページング (`LIMIT` / `OFFSET`) や、1行ずつ処理する方式にする。</code></pre>
+
+### ファイルの分け方
+
+```text
+src/
+├── main.rs
+├── database.rs
+├── query.rs
+└── models.rs
+```
+
+| ファイル | 責務 |
+| --- | --- |
+| `main.rs` | アプリケーション本体 |
+| `database.rs` | 接続を開く、読み取り専用の設定、Authorizer の設定 |
+| `query.rs` | `execute_select` など、SQL の実行 |
+| `models.rs` | `QueryResult` などの、共通の型 |
+
+この用途では、テーブルごとの構造体を、たくさん作る必要はなく、基本的には、`QueryResult` だけで足りる。
+
+<pre><code class="tips">ポイントは、次の3つ。
+1. SQL は、実行時に決まる (ユーザーが入力する)
+2. 結果は、列名の `Vec<String>` と、値の `Vec<Vec<Value>>` で、汎用的に持つ
+3. SELECT の内容に依存した、Rust の構造体は、作らない</code></pre>
 
 ---
 
@@ -1154,6 +1421,7 @@ CREATE TABLE users (
 | `u64` や `usize` で、コンパイルエラー | 0.38 から、既定では実装されていない | `i64` で受け取って、変換する |
 | `QueryReturnedNoRows` のエラー | `query_row` で、結果が 0 行だった | `.optional()` で `Option` にする |
 | `InvalidColumnType` のエラー | NULL を `Option` でない型で受けた、または型が違う | NULL を許す列は `Option<T>`。`NOT NULL` 制約を付ける |
+| 実行時に決まる SQL の結果を、構造体で受けられない | 列の数や型が、事前に分からない | `Value` と列名の `Vec` で、汎用の結果型を作る (「任意の SELECT の結果を受け取る」を参照) |
 | 外部キー制約が、効かない | `foreign_keys` が、既定では OFF | 接続のたびに `PRAGMA foreign_keys = ON` |
 | `database is locked` | 別の接続が、書き込み中 | `busy_timeout`、WAL モード、短いトランザクション、`Immediate` |
 | 大量の INSERT が、とても遅い | 1行ごとに、ディスクへ書き込んでいる | 1つのトランザクションにまとめて、`prepare` を使い回す |
