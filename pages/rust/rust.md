@@ -216,6 +216,7 @@ workspace (複数の package をまとめる。任意)
 | --- | --- |
 | package / crate / module の関係、ファイル配置の約束 | 全体像、ファイル配置とターゲット |
 | Cargo.toml の書き方、依存関係、Cargo.lock | Cargo.toml、依存関係 |
+| ビルド設定 (最適化など)、リント、依存の差し替え、`.cargo/config.toml` との違い | Cargo.toml の「[profile] を掘り下げる」以降 |
 | 機能の ON / OFF | フィーチャ |
 | `mod`、`use`、`pub` の意味とエラーの原因 | module、可視性 pub、use、つまずきやすい点 |
 | `main.rs` と `lib.rs` の関係 | lib と bin を分ける |
@@ -396,6 +397,317 @@ assert_cmd = "2"
 | `default-run` | binary が複数あるときの、`cargo run` の既定の対象 |
 
 `edition` は、言語の仕様を、後方互換を壊す変更を含めて更新するための仕組みで、crate ごとに決まる。edition が違う crate 同士も、問題なく組み合わせられる (自分の crate が 2024 で、依存先が 2018 でもよい)。
+
+#### TOML の書き方
+
+Cargo.toml は TOML という形式で書く。次の3つの書き方を押さえておくと、他の人の Cargo.toml も読める。
+
+| 書き方 | 例 | 意味 |
+| --- | --- | --- |
+| テーブル | `[package]` | `[名前]` から、次の `[ ]` までが1つのまとまり |
+| 配列テーブル | `[[bin]]` | 同じ名前のテーブルを、繰り返し書ける (全体で1つの配列になる) |
+| インラインテーブル | `{ version = "1", features = ["derive"] }` | テーブルを1行で書く |
+
+同じ内容は、いくつかの形で書ける。次の3つは、どれも同じ意味になる。
+
+```toml
+# ① インラインテーブル (1行で収まるときに読みやすい)
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+```
+
+```toml
+# ② 独立したテーブル (項目が多いときに読みやすい)
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+```
+
+```toml
+# ③ ドットでつなぐ (version.workspace = true も、この書き方)
+[dependencies]
+serde.version = "1"
+serde.features = ["derive"]
+```
+
+- キーに `.` や `(` を含むときは、`[target.'cfg(windows)'.dependencies]` のように、引用符で囲む
+- 同じテーブルを2か所に分けて書く (`[dependencies]` を2回書くなど) と、エラーになる
+- 値の型が違うと、読み込みでエラーになる (`publish = false` を `publish = "false"` と書くなど)
+- cargo が知らないキーは、エラーにならず、`unused manifest key` という警告になって無視される。`[dev-dependency]` のような綴りの間違いは、設定が効かないまま気づきにくいので、警告を見逃さない
+
+#### [package] のその他の項目
+
+先の表にない項目のうち、よく使うもの。
+
+| 項目 | 説明 |
+| --- | --- |
+| `authors` | 作者の一覧 (`["名前 <mail@example.com>"]`)。いまは省略されることが多い |
+| `documentation` / `homepage` | ドキュメント・ホームページの URL。`documentation` を省略すると、crates.io は docs.rs へリンクする |
+| `include` / `exclude` | 公開するパッケージに、含めるファイル・除くファイル |
+| `publish` | `false` のほか、`["my-registry"]` のように、公開先のレジストリを限定する書き方もある |
+| `build` | ビルドスクリプトのパス。`build = false` で、`build.rs` を自動で使わないようにできる |
+| `links` | C などのネイティブライブラリにリンクする package が、そのライブラリの名前を宣言する。同じ名前を宣言する package は、1つのビルドに1つだけ |
+| `autobins` / `autoexamples` / `autotests` / `autobenches` | 「ファイル配置とターゲット」の約束による、自動の検出を止める (`false`)。止めたターゲットは、`[[bin]]` などで明示する |
+| `resolver` | フィーチャの統合方法。ワークスペースでは、ルートの `[workspace]` に書く (「フィーチャの統合」を参照) |
+| `metadata` | 外部のツール向けの自由な設定。後述 |
+
+<div class="subtitle2">公開するファイルを絞る</div>
+
+```toml
+[package]
+exclude = ["/tests/fixtures/*", "*.png"]   # 公開するパッケージから除く
+# include = ["/src/**", "/Cargo.toml", "/README.md"]   # 逆に、含めるものだけを列挙する
+```
+
+```bash
+cargo package --list   # 公開するパッケージに含まれるファイルの一覧
+```
+
+除いたファイルを `include_str!` などで読んでいると、公開のときに cargo が行うビルドの確認で失敗する。公開の前に、`cargo package --list` と `cargo publish --dry-run` で確認する。
+
+<div class="subtitle2">プレリリース版のバージョン</div>
+
+`version = "1.0.0-beta.1"` のように、`-` の後ろに識別子を付けると、正式版の前のバージョンになる (`1.0.0-beta.1` < `1.0.0-beta.2` < `1.0.0`)。依存する側が `"1.0.0-beta.1"` のように、プレリリースを明示した指定をしない限り、プレリリース版は選ばれない。
+
+#### ターゲットの設定 ([lib] / [[bin]] / [[example]] / [[test]] / [[bench]])
+
+「ファイル配置とターゲット」の節で見た、自動で検出されるターゲットは、Cargo.toml に同じ名前のセクションを書くと、個別に設定できる。
+
+| セクション | 対象 | 書ける数 |
+| --- | --- | --- |
+| `[lib]` | library crate | 1つ |
+| `[[bin]]` | binary crate | 複数 |
+| `[[example]]` | `examples/` | 複数 |
+| `[[test]]` | `tests/` (結合テスト) | 複数 |
+| `[[bench]]` | `benches/` | 複数 |
+
+| キー | 説明 |
+| --- | --- |
+| `name` | ターゲット名 (`[lib]` 以外は必須) |
+| `path` | crate root のファイル |
+| `test` | `cargo test` の対象にするか |
+| `doctest` | ドキュメント内のコードをテストするか (`[lib]` で意味がある) |
+| `bench` | `cargo bench` の対象にするか |
+| `doc` | `cargo doc` の対象にするか |
+| `harness` | 標準のテストハーネスを使うか。`false` にすると、`fn main` を自分で書く (独自のテストランナーや、ベンチマーク用のライブラリを使うとき) |
+| `crate-type` | `[lib]` の種類 (`"lib"`、`"cdylib"`、`"staticlib"` など) |
+| `proc-macro` | `[lib]` を、手続き型マクロの crate にする |
+| `required-features` | 指定したフィーチャが有効なときだけ、そのターゲットをビルドする (`[lib]` 以外) |
+
+```toml
+[features]
+server = ["dep:tokio"]
+
+[dependencies]
+tokio = { version = "1", optional = true }
+
+[[bin]]
+name = "my_server"
+path = "src/server_main.rs"
+required-features = ["server"]   # server が有効なときだけビルドされる
+
+[[test]]
+name = "integration"
+harness = false                  # tests/integration.rs に、fn main を書く
+```
+
+- `required-features` のターゲットは、フィーチャが無効だと、`cargo build` では飛ばされる。`cargo run --bin my_server` のように名指しすると、「フィーチャが必要」というエラーになるので、`--features server` を付ける
+- `[[bin]]` などを書いても、ほかのターゲットの自動検出は止まらない。すべてを手書きにしたいときは、`autobins = false` などを `[package]` に書く
+
+#### [profile] を掘り下げる
+
+ビルドの設定 (最適化の度合い、デバッグ情報など) は、`[profile.*]` で決める。どの profile を使うかは、cargo のコマンドで決まる。
+
+| profile | 使われる場面 | 傾向 |
+| --- | --- | --- |
+| `dev` | `cargo build` / `cargo run` / `cargo check` | 最適化なし。ビルドが速く、デバッグしやすい |
+| `release` | `--release` を付けたとき | 最適化あり。実行が速い |
+| `test` | `cargo test` | `dev` を引き継ぐ |
+| `bench` | `cargo bench` | `release` を引き継ぐ |
+
+<div class="subtitle2">主な設定と既定値</div>
+
+| 設定 | 説明 | dev | release |
+| --- | --- | --- | --- |
+| `opt-level` | 最適化のレベル。`0` (なし) 〜 `3` (最大)。サイズ重視の `"s"` / `"z"` もある | `0` | `3` |
+| `debug` | デバッグ情報を出すか。`true` / `false` のほか、行番号だけを出す `"line-tables-only"` などがある | `true` | `false` |
+| `debug-assertions` | `debug_assert!` と `cfg(debug_assertions)` を有効にするか | `true` | `false` |
+| `overflow-checks` | 整数のオーバーフローを検査して、パニックにするか | `true` | `false` |
+| `lto` | リンク時最適化。`false` は crate の中だけの軽い最適化、`"thin"` は軽め、`true` (= `"fat"`) は全体、`"off"` は無効 | `false` | `false` |
+| `codegen-units` | コンパイルを分割する数。少ないほど最適化が効くが、ビルドは遅くなる | `256` | `16` |
+| `panic` | パニックの動作 (`"unwind"` / `"abort"`) | `"unwind"` | `"unwind"` |
+| `incremental` | 増分コンパイル (前回からの差分だけをコンパイルする) | `true` | `false` |
+
+「型」の章の「オーバーフロー」で見た、デバッグビルドとリリースビルドの挙動の違いは、`overflow-checks` の既定値の違いによるもの。リリースビルドでも検査したいときは、`overflow-checks = true` にする。
+
+<div class="subtitle2">目的別の設定</div>
+
+| やりたいこと | 設定 |
+| --- | --- |
+| 実行速度を優先する | `opt-level = 3`、`lto = "fat"`、`codegen-units = 1` (ビルドは遅くなる) |
+| 実行ファイルを小さくする | `opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true` |
+| リリースビルドでも、行番号付きのバックトレースを出す | `debug = "line-tables-only"` |
+| リリースビルドでも、オーバーフローを検査する | `overflow-checks = true` |
+
+```toml
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+```
+
+<div class="subtitle2">panic = "abort" の注意</div>
+
+`panic = "abort"` にすると、パニックした時点で、プロセスがすぐ終了する。実行ファイルは小さくなるが、次の動作が変わる。
+
+- スタックの巻き戻し (unwind) が起こらないので、`Drop` が呼ばれない
+- `std::panic::catch_unwind` で、パニックを捕まえられない
+- スレッドの中のパニックも、プロセス全体を止める (「スレッド」の章の「スレッドのパニック」で見た、`join()` で `Err` として受け取る動作は使えない)
+
+`cargo test` と `cargo bench` は、この設定を無視して、巻き戻しを行う。
+
+<div class="subtitle2">独自の profile を作る</div>
+
+`inherits` で元にする profile を指定すると、新しい名前の profile を作れる。
+
+```toml
+[profile.release-small]
+inherits = "release"   # 必須。元にする profile
+opt-level = "z"
+lto = true
+```
+
+```bash
+cargo build --profile release-small   # 成果物は target/release-small/ に出る
+```
+
+`--release` は `--profile release` の短い書き方。`dev` の成果物だけは、`target/debug/` に出る。
+
+<div class="subtitle2">依存だけ設定を変える</div>
+
+開発中に、自分のコードは最適化せずに (ビルドを速く)、依存のコードだけ最適化したい (実行を速く) ときは、`package` で対象を絞る。
+
+```toml
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]       # "*" は、ワークスペースのメンバー以外のすべて (= 依存)
+opt-level = 3
+
+[profile.dev.package.image]     # 特定の依存だけ
+opt-level = 3
+
+[profile.dev.build-override]    # build.rs と、proc-macro (とその依存)
+opt-level = 3
+```
+
+profile は、単独の package ならその Cargo.toml、ワークスペースならルートの Cargo.toml だけで読まれる。メンバーの Cargo.toml に書いても、警告が出て無視される。
+
+#### [lints]
+
+リント (警告・エラー) のレベルを、コードの先頭の `#![deny(...)]` の代わりに、Cargo.toml で決められる (Rust 1.74〜)。package のすべてのターゲット (lib、bin、tests など) に、まとめて効く。
+
+```toml
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(my_flag)'] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }   # グループ全体を warn にする
+missing_errors_doc = "allow"                   # グループの中の1つだけ、許可にする
+unwrap_used = "warn"
+```
+
+| レベル | 意味 |
+| --- | --- |
+| `"forbid"` | エラー。コードの `#[allow(...)]` でも、緩められない |
+| `"deny"` | エラー |
+| `"warn"` | 警告 |
+| `"allow"` | 何も出さない |
+
+- `priority` は、同じ内容の設定が競合したときの順序で、小さい値から先に適用される (既定は `0`)。グループ (`pedantic` など) は `-1` にして、個別のリントの設定 (`0`) で、あとから上書きする
+- コード側の `#[allow(...)]` は、`forbid` を除いて、Cargo.toml の設定より優先される
+- `#[cfg(my_flag)]` のように、自分で決めた `cfg` を使うと、未知の `cfg` として警告が出る (Rust 1.80〜)。`check-cfg` で宣言すると、警告が消える
+- ワークスペースで共有するときは、「リントを共有する」の節を参照
+
+#### [patch] で依存を差し替える
+
+依存先の crate (間接的な依存も含む) を、ローカルのコードや、Git の特定のブランチに差し替えられる。依存先のバグ修正を、リリースの前に試したいときなどに使う。
+
+```toml
+[patch.crates-io]                       # crates.io の crate を差し替える
+serde = { path = "../serde" }           # ローカルのコード
+regex = { git = "https://github.com/me/regex", branch = "fix-bug" }   # Git のブランチ
+
+[patch."https://github.com/user/repo"]  # Git の依存を差し替えるときは、URL を書く
+my_lib = { path = "../my_lib" }
+```
+
+- 差し替えるコードのバージョンが、依存の要求の範囲に合っていないと、差し替えは使われず、`was not used in the crate graph` という警告が出る
+- ルート (単独の package ならその Cargo.toml、ワークスペースならルート) の `[patch]` だけが有効。ライブラリの `[patch]` は、そのライブラリを使う側では無視される
+- あくまで一時的な措置。本家が修正をリリースしたら、`[patch]` を消して、`cargo update -p クレート名` で戻す
+- 差し替えが効いているかは、`cargo tree -i クレート名` で、差し替え先のパスや URL が表示されるかで確認する
+- 古い `[replace]` というセクションもあるが、非推奨なので、`[patch]` を使う
+
+#### [package.metadata]
+
+cargo 自身は読まず、外部のツールが読むための、自由な設定の置き場所。ツールごとに、`[package.metadata.ツール名]` の名前の下に書く。
+
+```toml
+[package.metadata.docs.rs]
+all-features = true   # docs.rs が、全フィーチャを有効にして、ドキュメントを生成する
+```
+
+ワークスペース全体に関わる設定は、`[workspace.metadata]` に書く。`cargo metadata --format-version 1` を実行すると、package、依存、ターゲット、`metadata` をまとめた JSON が出力されるので、ツールはこれを読んで動く。
+
+#### Cargo.toml を操作・確認するコマンド
+
+| コマンド | 説明 |
+| --- | --- |
+| `cargo add serde` | 最新のバージョンを調べて、`[dependencies]` に追記する |
+| `cargo add serde@1.0.200` | バージョンを指定して追加する |
+| `cargo add serde -F derive`<br>`cargo add serde --features derive` | フィーチャを有効にして追加する |
+| `cargo add tokio --no-default-features -F rt` | default のフィーチャを無効にして追加する |
+| `cargo add assert_cmd -D`<br>`cargo add assert_cmd --dev` | `[dev-dependencies]` に追加する |
+| `cargo add cc --build` | `[build-dependencies]` に追加する |
+| `cargo add serde_json --optional` | `optional = true` で追加する |
+| `cargo add serde --rename ser` | 別名で追加する (「依存の別名」を参照) |
+| `cargo add my_core --path ../my_core` | path 依存として追加する |
+| `cargo add クレート名 --git URL` | Git の依存として追加する |
+| `cargo remove serde` | 依存を削除する (`-D` / `--build` で、種類を指定する) |
+| `cargo locate-project` | 今の package の Cargo.toml の場所を表示する (`--workspace` でルート) |
+| `cargo metadata --format-version 1` | package、依存、ターゲットの情報を JSON で出力する (ツールとの連携向け) |
+| `cargo package --list` | 公開するパッケージに含まれるファイルの一覧を表示する |
+| `cargo publish --dry-run` | 公開の手前までを試す |
+
+#### .cargo/config.toml との違い
+
+Cargo.toml とは別に、cargo の動作そのものを設定する `.cargo/config.toml` がある。
+
+| | Cargo.toml | .cargo/config.toml |
+| --- | --- | --- |
+| 何の設定か | package の中身 (名前、依存、フィーチャ、ビルド設定) | cargo を使う環境・動作 (ビルドのターゲット、リンカ、コマンドの別名、環境変数など) |
+| 置き場所 | package のルート | プロジェクト内の `.cargo/config.toml`、またはユーザー全体の `$CARGO_HOME/config.toml` (既定は `~/.cargo/config.toml`) |
+| 利用者への影響 | 依存先として使われるとき、読まれる | 依存先の config は読まれない。利用者のビルドには影響しない |
+| 主なセクション | `[dependencies]`、`[features]`、`[profile.*]`、`[lints]` | `[build]`、`[target.*]`、`[alias]`、`[env]` |
+
+cargo は、カレントディレクトリから親のディレクトリへ順にたどって、見つかったすべての config.toml を統合する。同じキーがあれば、近い (深い) ものが優先され、最後に `$CARGO_HOME/config.toml` が読まれる。
+
+```toml
+# .cargo/config.toml
+[build]
+target = "x86_64-pc-windows-gnu"   # cargo build の既定のターゲット
+
+[alias]
+lint = "clippy --workspace --all-targets -- -D warnings"   # cargo lint で実行できる
+
+[env]
+RUST_LOG = "debug"                 # cargo run などで設定される環境変数
+```
+
+「WSL2 で Windows 開発」の章でも、`.cargo/config.toml` で、ターゲットとリンカを設定している。
 
 ### 依存関係
 
