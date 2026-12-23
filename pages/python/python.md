@@ -2468,6 +2468,297 @@ for row in matrix:
 <pre><code class="example">def greet(name: str, age: int) -> str:
     return f"Hi {name}, you're {age} years old!"</code></pre>
 
+書き方は、引数が `名前: 型`、戻り値が `-> 型`。型ヒントを書くと次の利点がある。
+
+- 関数に何を渡して、何が返るのかが、シグネチャだけで分かる
+- エディタの補完が正確になる
+- 型の間違いを、**実行する前に** 型チェッカーで見つけられる
+
+```python
+def double(x: int) -> int:
+    return x * 2
+
+double("ab")   # 実行はできて 'abab' が返る。型チェッカーはエラーにする
+```
+
+#### デフォルト値・戻り値なし・可変長引数
+
+```python
+def greet(name: str = "unknown") -> None:    # デフォルト値は型の後ろに = で書く
+    print(f"Hi {name}!")                     # 何も返さない関数は -> None
+
+def total(*nums: int, **options: str) -> int:
+    return sum(nums)
+```
+
+`*args` と `**kwargs` には、**要素 1 つ分の型** を書く。上の例では `nums` は `tuple[int, ...]`、`options` は `dict[str, str]` になる。
+
+#### 変数の型ヒント
+
+```python
+count: int = 0
+names: list[str] = []      # 空のコンテナは中身の型を推論できないので、書くと役立つ
+user_id: int               # 宣言だけ。値は代入されないので、参照すると NameError
+```
+
+値から型が明らかな変数 (`x = 10` など) には、書かなくてよい。
+
+#### コレクションの型
+
+`[]` の中に、要素の型を書く (3.9+)。
+
+| 書き方 | 意味 |
+| --- | --- |
+| `list[int]` | int のリスト |
+| `set[str]` | str の集合 |
+| `dict[str, int]` | キーが str、値が int の辞書 |
+| `tuple[int, str]` | (int, str) の 2 要素のタプル |
+| `tuple[int, ...]` | int が何個でも並ぶタプル |
+| `list[tuple[str, int]]` | 入れ子にもできる |
+
+引数は、具体的な型よりも **「その関数が必要とする操作」を表す型** にすると、呼び出し側が使いやすい。
+
+```python
+from collections.abc import Iterable, Mapping, Sequence
+
+def total(nums: Iterable[int]) -> int:        # for で回せればよい (list, set, ジェネレータなど)
+    return sum(nums)
+
+def head(items: Sequence[str]) -> str:        # 添字アクセスと len が必要
+    return items[0]
+
+def lookup(table: Mapping[str, int], key: str) -> int:   # 読み取るだけの辞書
+    return table.get(key, 0)
+```
+
+戻り値は逆に、`list[int]` のような **具体的な型** を書くと、受け取った側が使いやすい。
+
+#### 複数の型と None
+
+`|` で「どれか」を表す (3.10+)。
+
+```python
+def parse(value: int | str) -> int:
+    return int(value)
+
+def find_user(user_id: int) -> str | None:    # 見つからなければ None
+    users = {1: "alice"}
+    return users.get(user_id)
+```
+
+古いコードの `Optional[str]` は `str | None`、`Union[int, str]` は `int | str` と同じ意味。
+
+<pre><code class="caution">str | None は「省略できる引数」という意味ではない。
+def f(x: str | None): ...         # None も渡せるが、引数は必須
+def f(x: str | None = None): ...  # 省略できるのは、デフォルト値があるから</code></pre>
+
+#### 型の絞り込み
+
+`str | None` のままでは、`str` のメソッドは使えない。`if` で調べると、型チェッカーはそのブロック内の型を絞り込んで扱う。
+
+```python
+def shout(name: str | None) -> str:
+    if name is None:
+        return "?"
+    return name.upper()        # ここでは name は str
+
+def show(value: int | str) -> str:
+    if isinstance(value, int):
+        return f"{value:,}"    # int
+    return value.strip()       # str
+```
+
+#### Any と object
+
+```python
+from typing import Any
+
+def a(x: Any) -> None:
+    x.foo()          # チェックされない (何をしても許される)
+
+def b(x: object) -> None:
+    x.foo()          # 型エラー。使う前に isinstance などで絞り込む必要がある
+```
+
+どちらもすべての値を受け取れるが、`Any` は **型チェックをやめる** 指定。「何でも受け取るが、安全に扱いたい」なら `object` を使う。
+
+#### 関数やジェネレータの型
+
+```python
+from collections.abc import Callable, Iterator
+
+def apply(func: Callable[[int, int], int], a: int, b: int) -> int:
+    return func(a, b)        # Callable[[引数の型, ...], 戻り値の型]
+
+def countdown(n: int) -> Iterator[int]:     # yield する値の型を書く
+    while n > 0:
+        yield n
+        n -= 1
+```
+
+引数を問わない関数は `Callable[..., int]` と書く。
+
+#### 型エイリアス
+
+長い型には名前を付けられる。
+
+```python
+type Point = tuple[float, float]       # 3.12+
+# Point = tuple[float, float]          # 3.11 以前
+
+def distance(a: Point, b: Point) -> float:
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+```
+
+中身が同じ型でも **取り違えを防ぎたい** ときは、`NewType` で別の型として扱う。
+
+```python
+from typing import NewType
+
+UserId = NewType("UserId", int)
+
+def load(user_id: UserId) -> None: ...
+
+load(UserId(1))   # OK
+load(1)           # 型エラー (実行時はただの int)
+```
+
+#### Literal・Final・ClassVar
+
+```python
+from typing import ClassVar, Final, Literal
+
+def open_file(mode: Literal["r", "w"]) -> None: ...   # この値だけを許可する
+
+MAX_SIZE: Final = 100            # 再代入すると型エラー
+
+class User:
+    count: ClassVar[int] = 0     # クラス変数
+    name: str                    # インスタンス変数
+```
+
+#### 辞書の形を表す TypedDict
+
+キーごとに値の型が違う辞書には、`TypedDict` を使う。
+
+```python
+from typing import NotRequired, TypedDict    # NotRequired は 3.11+
+
+class UserData(TypedDict):
+    name: str
+    age: int
+    email: NotRequired[str]      # なくてもよいキー
+
+user: UserData = {"name": "alice", "age": 20}
+```
+
+実行時はただの `dict`。新しく自分でデータの型を作るなら、[dataclass](#class) も候補になる。
+
+#### ジェネリクス (型を引数にする)
+
+「渡した型と同じ型が返る」ことは、型変数 `T` で表す。
+
+```python
+def first[T](items: list[T]) -> T:      # 3.12+
+    return items[0]
+
+first([1, 2, 3])     # int と推論される
+first(["a", "b"])    # str と推論される
+```
+
+`Any` を使うと戻り値の型が分からなくなるが、型変数なら引数との関係が保たれる。
+
+```python
+from typing import TypeVar
+
+T = TypeVar("T")                        # 3.11 以前の書き方
+
+def first(items: list[T]) -> T:
+    return items[0]
+```
+
+クラスにも使える (3.12+)。
+
+```python
+class Stack[T]:
+    def __init__(self) -> None:
+        self.items: list[T] = []
+
+    def push(self, item: T) -> None:
+        self.items.append(item)
+
+    def pop(self) -> T:
+        return self.items.pop()
+
+s = Stack[int]()
+s.push(1)        # OK
+s.push("a")      # 型エラー
+```
+
+`def total[T: (int, float)](...)` は「int か float のどちらか」、`[T: Base]` は「Base かそのサブクラス」に制限する。
+
+#### Protocol (持っているメソッドで判定する)
+
+継承していなくても、**必要なメソッドがあれば受け付ける** 型を作れる。
+
+```python
+from typing import Protocol
+
+class Greeter(Protocol):
+    def greet(self) -> str: ...
+
+class Dog:                          # Greeter を継承していない
+    def greet(self) -> str:
+        return "わん"
+
+def run(g: Greeter) -> None:
+    print(g.greet())
+
+run(Dog())       # OK
+```
+
+#### クラスと型ヒント
+
+```python
+from typing import Self       # 3.11+
+
+class Node:
+    def __init__(self, parent: "Node | None" = None) -> None:
+        self.parent = parent
+
+    def child(self) -> Self:          # 呼び出したクラスと同じ型を返す
+        return type(self)(self)
+```
+
+- `self` には型ヒントを書かない
+- 定義の途中のクラス名は、3.13 以前では `"Node | None"` のように **文字列で書く**。3.14 からはアノテーションの評価が遅延されるので、引用符は不要
+
+#### 実行時の扱い
+
+型ヒントは `__annotations__` に保存されるだけで、Python 自体は検査しない。
+
+```python
+def greet(name: str) -> str:
+    return name
+
+greet.__annotations__   # {'name': <class 'str'>, 'return': <class 'str'>}
+```
+
+`dataclass` や FastAPI、Pydantic のように、この情報を読み取って利用するライブラリもある。外部からの入力を検査したいときは、`isinstance` で調べるか、Pydantic などを使う。
+
+#### 型チェックの実行
+
+```bash
+pip install mypy
+mypy main.py           # ファイルをチェック
+mypy --strict src/     # 型ヒントの書き忘れなども厳しく検査する
+```
+
+VS Code では Pylance (中身は Pyright) を使うと、書いている途中にエラーが表示される。
+
+<pre><code class="tips">最初からすべてに型ヒントを書く必要はない。
+関数の引数と戻り値から始めると、少ない手間で効果が出る。</code></pre>
+
 ### 引数の順序
 
 定義するときの引数は、次の順序で書く。
