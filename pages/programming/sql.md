@@ -559,7 +559,7 @@ FROM テーブル名;
 
 ---
 
-### SELECT句
+### SELECT句 <a id="select" data-name="SELECT句"></a>
 
 #### 全列取得
 
@@ -848,7 +848,7 @@ MySQL は、INTERSECT と EXCEPT に 8.0.31 から対応した。それより前
 
 ---
 
-### FROM句
+### FROM句 <a id="from" data-name="FROM句"></a>
 
 #### JOIN
 
@@ -901,7 +901,7 @@ LEFT JOIN payments AS p
 
 ---
 
-### WHERE句
+### WHERE句 <a id="where" data-name="WHERE句"></a>
 
 `WHERE` 句で条件を指定して、データを抽出する。
 
@@ -1005,13 +1005,52 @@ WHERE カラム名 IS NOT NULL;
 
 ---
 
-### GROUP BY句
+### GROUP BY句 <a id="group-by" data-name="GROUP BY句"></a>
 
 `GROUP BY` は、同じ値を持つ行をまとめてグループ化し、集計関数などで集計を行うために用いる。
+結果は、1つのグループにつき、1行になる。「部署ごとの人数」「月ごとの売上」のように、「〇〇ごと」の集計をするときに使う。
 
 ```sql
+-- 基本構文
+SELECT カラム名, 集計関数
+FROM テーブル名
+[WHERE 条件式]
 GROUP BY カラム名;
 ```
+
+#### グループ化の流れ
+
+次の `employees` テーブルを例にする。
+
+| name | department | salary |
+| --- | --- | --- |
+| 佐藤 | 営業 | 300000 |
+| 鈴木 | 開発 | 500000 |
+| 高橋 | 営業 | 400000 |
+| 田中 | 開発 | 350000 |
+| 伊藤 | 開発 | 410000 |
+| 渡辺 | `NULL` | 280000 |
+
+<pre><code class="example">SELECT department,
+       COUNT(*) AS member_count,
+       SUM(salary) AS total_salary,
+       AVG(salary) AS avg_salary,
+       MAX(salary) AS max_salary
+FROM employees
+GROUP BY department;</code></pre>
+
+`department` が同じ行が1つのグループにまとめられ、グループごとに、集計関数が計算される。
+
+| department | member_count | total_salary | avg_salary | max_salary |
+| --- | --- | --- | --- | --- |
+| 営業 | 2 | 700000 | 350000 | 400000 |
+| 開発 | 3 | 1260000 | 420000 | 500000 |
+| `NULL` | 1 | 280000 | 280000 | 280000 |
+
+<pre><code class="tips">グループ化する列が NULL の行は、NULL 同士で、1つのグループにまとめられる。
+結果の並び順は保証されないので、順番が必要なときは、ORDER BY を指定する。小数の表示桁数は、DBMS によって違う。</code></pre>
+
+#### 大陸ごとの集計
 
 <pre><code class="example">SELECT continent, AVG(population)
 FROM country
@@ -1034,9 +1073,71 @@ GROUP BY EXTRACT(YEAR FROM order_date), EXTRACT(MONTH FROM order_date);</code></
 
 <pre><code class="tips">SQLite には EXTRACT がないので、strftime('%Y', order_date) のように書く。MySQL では、YEAR(order_date) も使える。</code></pre>
 
+#### WHERE、HAVING との組み合わせ
+
+`WHERE` で行を絞り込んでからグループ化し、`HAVING` でグループを絞り込んで、`ORDER BY` で並べる。
+
+<pre><code class="example">SELECT department, AVG(salary) AS avg_salary
+FROM employees
+WHERE department IS NOT NULL   -- グループ化の前に、行を絞り込む
+GROUP BY department
+HAVING COUNT(*) &gt;= 2           -- グループ化の後に、グループを絞り込む
+ORDER BY avg_salary DESC;</code></pre>
+
+部署が決まっている社員を対象に、2人以上いる部署の平均給与を、高い順に取得する。
+
+#### JOIN との組み合わせ
+
+結合した結果を、グループ化することもできる。次の例は、社員ごとの注文件数を数える。
+
+<pre><code class="example">SELECT e.id, e.name, COUNT(o.id) AS order_count
+FROM employees AS e
+LEFT JOIN orders AS o
+    ON o.employee_id = e.id
+GROUP BY e.id, e.name
+ORDER BY order_count DESC;</code></pre>
+
+`LEFT JOIN` を使うと、注文のない社員も、0件として結果に含まれる。同じ名前の社員がいても分かれるように、`id` もグループ化の列に入れる。
+
+<pre><code class="caution">LEFT JOIN で件数を数えるときは、COUNT(*) ではなく、COUNT(右側のテーブルの列) にする。COUNT(*) は、結合先がない行も数えるので、注文のない社員が 1件になる。
+1対多のテーブルを2つ以上結合すると、行が掛け合わされて増え、SUM() や COUNT() の結果が大きくなる。先にサブクエリで集計してから、結合する。</code></pre>
+
+#### 条件ごとの集計
+
+集計関数の中に `CASE` を書くと、条件に合う行だけを、列に分けて集計できる。
+
+<pre><code class="example">SELECT department,
+       COUNT(*) AS member_count,
+       SUM(CASE WHEN salary &gt;= 400000 THEN 1 ELSE 0 END) AS high_count
+FROM employees
+GROUP BY department;</code></pre>
+
+部署ごとの人数と、そのうち給与が 40万以上の人数を取得する。
+
+<pre><code class="tips">標準 SQL では、COUNT(*) FILTER (WHERE salary &gt;= 400000) とも書ける。SQLite は 3.30.0 以降で対応しているが、MySQL は対応していない。</code></pre>
+
+#### 小計と合計 (ROLLUP)
+
+`ROLLUP` を使うと、グループごとの集計に加えて、小計と合計の行を出せる。
+
+```sql
+-- 標準 SQL
+SELECT department, SUM(salary) AS total_salary
+FROM employees
+GROUP BY ROLLUP (department);
+
+-- MySQL
+SELECT department, SUM(salary) AS total_salary
+FROM employees
+GROUP BY department WITH ROLLUP;
+```
+
+<pre><code class="caution">合計の行は、department が NULL になる。元のデータの NULL のグループと区別するには、GROUPING(department) を使う (合計の行で 1 になる。MySQL は 8.0.1 以降)。
+SQLite は、ROLLUP に対応していない。UNION ALL で、合計の SELECT をつなげる。</code></pre>
+
 ---
 
-### HAVING句
+### HAVING句 <a id="having" data-name="HAVING句"></a>
 
 `HAVING` は、`GROUP BY` でグループ化した後の、集計結果に対して、条件を指定する。
 
@@ -1064,7 +1165,7 @@ HAVING AVG(population) &gt; 10000000;</code></pre>
 
 ---
 
-### ORDER BY句
+### ORDER BY句 <a id="order-by" data-name="ORDER BY句"></a>
 
 `SELECT` 文の結果を並び替える。
 
@@ -1089,7 +1190,7 @@ NULLS FIRST / NULLS LAST で指定できる DBMS もある (SQLite は 3.30.0 �
 
 ---
 
-### FETCH FIRST句とLIMIT句
+### FETCH FIRST句とLIMIT句 <a id="limit" data-name="FETCH FIRST句とLIMIT句"></a>
 
 取得する件数を制限する。標準 SQL (SQL:2008 以降) では、`OFFSET` と `FETCH FIRST` を使う。
 
