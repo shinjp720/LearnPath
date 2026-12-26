@@ -4490,6 +4490,15 @@ m.call();
 
 ## Option と Result <a id="option-result" data-name="Option と Result"></a>
 
+Rust には `null` も例外もない。代わりに「値がないかもしれない」「失敗するかもしれない」を**型**で表現し、中身を使う前に確認することをコンパイラが強制する。
+
+| 型 | 表すもの | 値がある / 成功 | 値がない / 失敗 | 使用例 |
+| --- | --- | --- | --- | --- |
+| `Option<T>` | 値の有無 | `Some(T)` | `None` | 検索、配列の `get`、省略可能な項目 |
+| `Result<T, E>` | 処理の成否 | `Ok(T)` | `Err(E)` | ファイル操作、パース、通信 |
+
+「ないのが普通にあり得る」なら `Option`、「なぜ失敗したかを呼び出し元に伝えたい」なら `Result` を選ぶ。
+
 ### Option
 
 Option は、何らかの値を持つ、または何もない状態を表現する enum。<br>
@@ -4501,6 +4510,22 @@ enum Option<T> {
     None,
 }
 ```
+
+```rust
+let some_number = Some(5);             // Option<i32>
+let no_number: Option<i32> = None;     // None だけでは T を推論できないので注釈する
+
+let v = vec![10, 20, 30];
+assert_eq!(v.get(1), Some(&20));       // 範囲内
+assert_eq!(v.get(9), None);            // 範囲外でもパニックしない
+assert_eq!("hello".find('l'), Some(2));
+assert_eq!(10_u32.checked_sub(20), None); // 桁あふれを None で表す
+```
+
+`Option<i32>` と `i32` は別の型なので、そのまま足し算などはできない。必ず中身を取り出す (または包んだまま操作する) 必要がある。
+
+<pre><code class="tips">参照や Box を包んだ Option は、サイズが増えない。
+Option&lt;&amp;T&gt; や Option&lt;Box&lt;T&gt;&gt; は、None を「ヌルのビット列」で表すため、ポインタ1個分で済む (ニッチ最適化)。</code></pre>
 
 ### Result
 
@@ -4514,37 +4539,340 @@ enum Result<T, E> {
 }
 ```
 
-### 中身を取り出す
+```rust
+fn divide(a: i32, b: i32) -> Result<i32, String> {
+    if b == 0 {
+        return Err("0 では割れません".to_string());
+    }
+    Ok(a / b)
+}
+
+assert_eq!(divide(10, 2), Ok(5));
+assert!(divide(1, 0).is_err());
+
+let n: Result<i32, std::num::ParseIntError> = "123".parse();
+assert_eq!(n, Ok(123));
+```
+
+`Result` には `#[must_use]` が付いているため、戻り値を無視するとコンパイラが警告する。意図して捨てる場合は `let _ = ...;` と書く。
+
+標準ライブラリには、`E` を固定した型エイリアスがある。例えば `std::io::Result<T>` は `Result<T, std::io::Error>` のこと。
+
+### 状態を調べる
+
+中身を取り出さずに、`bool` で状態だけを調べる。
+
+| Option | Result | true になる条件 |
+| --- | --- | --- |
+| `is_some()` | `is_ok()` | 値がある / 成功 |
+| `is_none()` | `is_err()` | 値がない / 失敗 |
+| `is_some_and(f)` | `is_ok_and(f)` | 値があり、中身が条件を満たす (Rust 1.70 以降) |
+| `is_none_or(f)` | (なし) | 値がないか、中身が条件を満たす (Rust 1.82 以降) |
+| (なし) | `is_err_and(f)` | 失敗で、エラーが条件を満たす (Rust 1.70 以降) |
+
+```rust
+let age: Option<u32> = Some(20);
+assert!(age.is_some_and(|a| a >= 18));
+assert!(age.is_none_or(|a| a < 100));
+
+// パターンで判定したい場合は matches! マクロ
+assert!(matches!(age, Some(18..=29)));
+```
+
+### パターンマッチで取り出す
+
+`match` はすべてのケースの記述が必須なので、書き忘れがない。
+
+```rust
+let res: Result<u16, std::num::ParseIntError> = "8080".parse::<u16>();
+
+match res {
+    Ok(port) if port < 1024 => println!("特権ポート: {port}"),
+    Ok(port) => println!("ポート: {port}"),
+    Err(e) => println!("数値ではありません: {e}"),
+}
+```
+
+片方のケースだけ必要なら `if let`、「取り出せなければ抜ける」なら `let else` が使える。
+
+```rust
+fn greet(name: Option<&str>) -> String {
+    // else 側は return / break / continue / panic! などで必ず抜ける
+    let Some(name) = name else {
+        return "名無しさん、こんにちは".to_string();
+    };
+    // 以降、name は &str (ネストが深くならない)
+    format!("{name}さん、こんにちは")
+}
+
+assert_eq!(greet(Some("しん")), "しんさん、こんにちは");
+assert_eq!(greet(None), "名無しさん、こんにちは");
+```
+
+### メソッドで取り出す
 
 | 手法 | Option | Result | 備考 |
 | --- | --- | --- | --- |
-| パターンマッチ | `match opt { Some(v) => ..., None => ... }` | `match res { Ok(v) => ..., Err(e) => ... }` | すべてのケースを網羅する最も安全な方法 |
-| 簡易マッチ | `if let Some(v) = opt { ... }` | `if let Ok(v) = res { ... }` | 片方のケースだけ必要な場合 |
-| デフォルト値 | `opt.unwrap_or(default)` | `res.unwrap_or(default)` | 失敗時に代わりの値を使う |
 | 強制取り出し | `opt.unwrap()` | `res.unwrap()` | `None` / `Err` の場合はパニックする。テストやプロトタイプ以外は非推奨 |
-| メッセージ付きの強制取り出し | `opt.expect("msg")` | `res.expect("msg")` | パニック時のメッセージを指定できる |
-| デフォルト値 (遅延評価) | `opt.unwrap_or_else(\|\| compute())` | `res.unwrap_or_else(\|e\| handle(e))` | 値の生成にコストがかかるときに、必要な場合だけクロージャで作る (`Result` では `Err` の中身 `e` を受け取れる) |
+| メッセージ付き | `opt.expect("msg")` | `res.expect("msg")` | パニック時のメッセージを指定できる |
+| エラー側を取り出す | (なし) | `res.unwrap_err()` / `res.expect_err("msg")` | `Ok` の場合はパニックする。主にテストで使う |
+| デフォルト値 | `opt.unwrap_or(x)` | `res.unwrap_or(x)` | 失敗時に代わりの値を使う |
+| デフォルト値 (遅延評価) | `opt.unwrap_or_else(\|\| f())` | `res.unwrap_or_else(\|e\| f(e))` | 必要な場合だけクロージャで作る (`Result` は `e` を受け取れる) |
 | 型の `Default` 値 | `opt.unwrap_or_default()` | `res.unwrap_or_default()` | `0` や空文字列など、その型の既定値を使う |
+
+```rust
+let port: u16 = "abc".parse().unwrap_or(8080);
+assert_eq!(port, 8080);
+
+let count: i32 = "".parse().unwrap_or_default();
+assert_eq!(count, 0);
+
+let len = "abc".parse::<usize>().unwrap_or_else(|_| "abc".len());
+assert_eq!(len, 3);
+```
+
+`unwrap_or(x)` の `x` は、`Some` のときでも**先に評価される**。関数呼び出しやメモリ確保を伴う値は `unwrap_or_else` にする (`ok_or` と `ok_or_else`、`map_or` と `map_or_else`、`or` と `or_else` も同じ関係)。
+
+`expect` のメッセージは、「失敗した内容」より「成功するはずだと考えた理由」を書くと、原因を追いやすい。
+
+```rust
+let home: std::net::IpAddr = "127.0.0.1"
+    .parse()
+    .expect("固定の文字列なので、必ず IP アドレスとして解釈できる");
+```
 
 ### 値を包んだまま操作する
 
-| 関数 | 例 | 説明 |
+取り出さずに中身を加工する。`None` / `Err` のときは何もせず、そのまま後ろへ流れる。
+
+| メソッド | 対象 | 説明 |
 | --- | --- | --- |
-| `map()` | `opt.map(\|x\| x * 2)` (`None` なら `None` のまま) | 中身が `Some` や `Ok` の時だけ関数を適用し、結果を箱に戻す |
-| `and_then()` | `res.and_then(check_condition)` | 処理の結果がさらに `Option` や `Result` を返す場合に使う (ネストを防ぐ) |
-| `map_err()` | `res.map_err(MyError::from)` | `Result` の `Err` の中身だけを変換する (`Ok` はそのまま) |
-| `is_some_and()` / `is_ok_and()` | `opt.is_some_and(\|x\| x > 0)` | 中身が条件を満たすかを `bool` で返す (Rust 1.70 以降) |
-| `as_ref()` / `as_mut()` | `opt.as_ref()` | `Option<T>` を `Option<&T>` (`Option<&mut T>`) にして、所有権を奪わずに中身を見る |
-| `take()` | `opt.take()` | 中身を取り出して、元は `None` にする |
+| `map(f)` | 両方 | `Some` / `Ok` の中身を変換する |
+| `map_err(f)` | Result | `Err` の中身だけを変換する |
+| `map_or(x, f)` | 両方 | 変換して取り出す。失敗側なら `x` |
+| `map_or_else(d, f)` | 両方 | 変換して取り出す。失敗側なら `d` の結果 |
+| `and_then(f)` | 両方 | `f` も `Option` / `Result` を返す場合に使う (ネストを防ぐ) |
+| `filter(f)` | Option | 条件を満たさなければ `None` にする |
+| `inspect(f)` | 両方 | 値を変えずに中身を覗く。ログ出力向き (Rust 1.76 以降) |
+| `inspect_err(f)` | Result | `Err` の中身を覗く (Rust 1.76 以降) |
+| `flatten()` | Option | `Option<Option<T>>` を `Option<T>` にする |
+
+```rust
+let n = Some(4);
+assert_eq!(n.map(|x| x * 2), Some(8));
+assert_eq!(n.map_or(0, |x| x * 2), 8);
+assert_eq!(n.filter(|x| x % 2 == 1), None);
+assert_eq!(Some(Some(1)).flatten(), Some(1));
+
+let r: Result<i32, String> = "21"
+    .parse::<i32>()
+    .inspect_err(|e| eprintln!("パース失敗: {e}"))
+    .map(|x| x * 2)
+    .map_err(|e| e.to_string());
+assert_eq!(r, Ok(42));
+```
+
+#### map と and_then の違い
+
+クロージャが「普通の値」を返すなら `map`、「`Option` / `Result`」を返すなら `and_then` を使う。
+
+```rust
+fn half(x: i32) -> Option<i32> {
+    if x % 2 == 0 { Some(x / 2) } else { None }
+}
+
+assert_eq!(Some(8).map(half), Some(Some(4)));  // 二重になる
+assert_eq!(Some(8).and_then(half), Some(4));   // 平らになる
+assert_eq!(Some(6).and_then(half).and_then(half), None); // 途中で失敗したら以降は実行されない
+```
+
+### 組み合わせる
+
+2つの `Option` / `Result` から、1つを作る。
+
+| メソッド | 対象 | 結果 |
+| --- | --- | --- |
+| `a.and(b)` | 両方 | `a` が成功なら `b`、失敗なら `a` の失敗 |
+| `a.or(b)` | 両方 | `a` が成功なら `a`、失敗なら `b` |
+| `a.or_else(f)` | 両方 | `a` が失敗のときだけ `f` で代わりを作る |
+| `a.xor(b)` | Option | どちらか片方だけが `Some` なら、それを返す |
+| `a.zip(b)` | Option | 両方 `Some` なら `Some((x, y))` |
+
+```rust
+let cli: Option<u16> = None;
+let file: Option<u16> = Some(3000);
+
+// 優先順位: コマンドライン → 設定ファイル → 既定値
+let port = cli.or(file).unwrap_or(8080);
+assert_eq!(port, 3000);
+
+assert_eq!(Some(1).and(Some("a")), Some("a"));
+assert_eq!(Some(1).xor(None::<i32>), Some(1));
+assert_eq!(Some(1).xor(Some(2)), None);
+assert_eq!(Some(3).zip(Some('x')), Some((3, 'x')));
+```
+
+### 所有権を奪わずに使う
+
+`unwrap` や `map` は `self` を受け取るため、`String` などを包んでいると中身がムーブされる。参照に変換してから操作すると、元の値が残る。
+
+| メソッド | 変換 |
+| --- | --- |
+| `as_ref()` | `&Option<T>` → `Option<&T>` |
+| `as_mut()` | `&mut Option<T>` → `Option<&mut T>` |
+| `as_deref()` | `&Option<String>` → `Option<&str>` (`Deref` の先の参照にする) |
+| `as_deref_mut()` | `&mut Option<String>` → `Option<&mut str>` |
+| `copied()` | `Option<&T>` → `Option<T>` (`T: Copy`) |
+| `cloned()` | `Option<&T>` → `Option<T>` (`T: Clone`) |
+
+`as_ref()` などは `Result` にもあり、`Ok` と `Err` の両方が参照になる。
+
+```rust
+let name: Option<String> = Some("rust".to_string());
+
+let len = name.as_ref().map(|s| s.len()); // name はムーブされない
+assert_eq!(len, Some(4));
+assert_eq!(name.as_deref(), Some("rust")); // &str と比較できる
+assert!(name.is_some());                   // まだ使える
+
+let first: Option<i32> = [1, 2, 3].first().copied(); // Option<&i32> → Option<i32>
+assert_eq!(first, Some(1));
+```
+
+`match` でも、`&name` を対象にすれば中身は参照として束縛される。
+
+### Option の中身を書き換える
+
+`&mut self` を受け取るメソッド。構造体のフィールドに持った `Option` を操作するときによく使う。
+
+| メソッド | 動作 |
+| --- | --- |
+| `take()` | 中身を取り出して、元は `None` にする |
+| `take_if(f)` | 条件を満たすときだけ取り出す (Rust 1.80 以降) |
+| `replace(x)` | `Some(x)` に置き換えて、古い値を返す |
+| `insert(x)` | `x` を入れて、中身の `&mut T` を返す (古い値は捨てる) |
+| `get_or_insert(x)` | `None` なら `x` を入れて、中身の `&mut T` を返す |
+| `get_or_insert_with(f)` | 同上。値は必要なときだけ `f` で作る |
+
+```rust
+let mut slot = Some(1);
+assert_eq!(slot.take(), Some(1));
+assert_eq!(slot, None);
+
+assert_eq!(slot.replace(2), None);
+assert_eq!(slot.take_if(|v| *v > 10), None); // 条件を満たさないので残る
+assert_eq!(slot, Some(2));
+
+// 初回だけ作る (キャッシュ)
+let mut cache: Option<String> = None;
+let value = cache.get_or_insert_with(|| "重い計算の結果".to_string());
+value.push('!');
+assert_eq!(cache.as_deref(), Some("重い計算の結果!"));
+```
+
+`&mut self` の中では、フィールドの値を直接ムーブして取り出せない。そこで `take()` が役立つ (連結リストの付け替え、`JoinHandle` の `join` など)。
+
+```rust
+struct Worker {
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn stop(&mut self) {
+        // self.handle の所有権を取り出し、None を残す
+        if let Some(h) = self.handle.take() {
+            h.join().unwrap();
+        }
+    }
+}
+
+let mut w = Worker { handle: Some(std::thread::spawn(|| {})) };
+w.stop();
+w.stop(); // 2回目は何もしない
+```
 
 ### ?演算子による伝播
+
+`?` は「成功なら中身を取り出し、失敗ならその場で関数から返る」演算子。
 
 | 場所 | 動作 |
 | --- | --- |
 | `Option` を返す関数内 | `None` だったら `return None;` |
-| `Result` を返す関数内 | `Err` だったら `return Err(e);` (必要なら `From` で型変換される) |
+| `Result` を返す関数内 | `Err` だったら `return Err(From::from(e));` |
 
-`Option` を返す関数の中で `Result` に `?` は使えない (逆も同様)。`ok_or()` や `ok()` で型をそろえる (後述の「相互に変換」を参照)。
+```rust
+fn last_char_of_first_line(text: &str) -> Option<char> {
+    text.lines().next()?.chars().last()
+}
+
+assert_eq!(last_char_of_first_line("abc\ndef"), Some('c'));
+assert_eq!(last_char_of_first_line(""), None);
+```
+
+#### エラー型の自動変換
+
+`?` は返す前に `From::from` を呼ぶ。そのため、`From` を実装しておけば、異なる種類のエラーを1つの型にまとめられる。
+
+```rust
+#[derive(Debug)]
+enum ConfigError {
+    Io(std::io::Error),
+    Parse(std::num::ParseIntError),
+}
+
+impl From<std::io::Error> for ConfigError {
+    fn from(e: std::io::Error) -> Self {
+        ConfigError::Io(e)
+    }
+}
+
+impl From<std::num::ParseIntError> for ConfigError {
+    fn from(e: std::num::ParseIntError) -> Self {
+        ConfigError::Parse(e)
+    }
+}
+
+fn read_port(path: &str) -> Result<u16, ConfigError> {
+    let text = std::fs::read_to_string(path)?; // io::Error → ConfigError
+    let port = text.trim().parse()?;           // ParseIntError → ConfigError
+    Ok(port)
+}
+
+assert!(matches!(read_port("存在しないファイル"), Err(ConfigError::Io(_))));
+```
+
+エラー型の設計 (`Box<dyn Error>`、`thiserror`、`anyhow`) は、「CLI でよく使うエコシステム」の章の「エラーハンドリング」を参照。
+
+#### main で ? を使う
+
+`main` も `Result` を返せる。`Err` を返すと、内容が `Debug` 形式で標準エラーに出力され、終了コードが失敗になる。
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let n: i32 = "42".parse()?;
+    println!("{n}");
+    Ok(())
+}
+```
+
+#### 型が違うときはそろえる
+
+`Option` を返す関数の中で `Result` に `?` は使えない (逆も同様)。`ok_or()` や `ok()` で型をそろえる。
+
+```rust
+fn first_number(text: &str) -> Result<i32, String> {
+    let word = text
+        .split_whitespace()
+        .next()
+        .ok_or("入力が空です")?; // Option → Result (&str は String に変換される)
+    word.parse::<i32>().map_err(|e| format!("{word}: {e}"))
+}
+
+assert_eq!(first_number("10 20"), Ok(10));
+assert_eq!(first_number(""), Err("入力が空です".to_string()));
+```
+
+ディレクトリの走査のように、要素ごとに `Result` が返る場合にも `?` を使う。
 
 <pre><code class="tips">for entry in fs::read_dir(".")? {
     let entry = entry?; // ここで Result をはがす (Err なら return Err(e))
@@ -4552,6 +4880,14 @@ enum Result<T, E> {
 }</code></pre>
 
 ### 相互に変換
+
+| メソッド | 変換 |
+| --- | --- |
+| `res.ok()` | `Result<T, E>` → `Option<T>` (エラーは破棄) |
+| `res.err()` | `Result<T, E>` → `Option<E>` (成功値は破棄) |
+| `opt.ok_or(err)` | `Option<T>` → `Result<T, E>` |
+| `opt.ok_or_else(f)` | 同上 (エラー値は `None` のときだけ作る) |
+| `transpose()` | `Option<Result<T, E>>` ⇄ `Result<Option<T>, E>` |
 
 #### Result から Option へ
 
@@ -4563,6 +4899,7 @@ let failure: Result<i32, &str> = Err("エラー発生");
 
 assert_eq!(success.ok(), Some(42));
 assert_eq!(failure.ok(), None); // 破棄される
+assert_eq!(failure.err(), Some("エラー発生"));
 ```
 
 #### Option から Result へ
@@ -4589,6 +4926,88 @@ let res = empty_num.ok_or_else(|| format!("エラーが発生しました: {}", 
 
 assert_eq!(res, Err("エラーが発生しました: 404".to_string()));
 ```
+
+#### transpose で内と外を入れ替える
+
+「省略可能だが、指定されていたら正しい値でなければならない」という場合に便利。`?` と組み合わせて使う。
+
+```rust
+fn parse_limit(arg: Option<&str>) -> Result<Option<u32>, std::num::ParseIntError> {
+    arg.map(|s| s.parse::<u32>()) // Option<Result<u32, _>>
+        .transpose()              // Result<Option<u32>, _>
+}
+
+assert_eq!(parse_limit(None), Ok(None));       // 未指定は正常
+assert_eq!(parse_limit(Some("5")), Ok(Some(5)));
+assert!(parse_limit(Some("x")).is_err());      // 不正な値はエラー
+```
+
+### イテレータと組み合わせる
+
+`Option` は「要素が0個か1個の列」としても扱える。
+
+#### 成功したものだけ集める
+
+```rust
+let inputs = ["1", "two", "3"];
+
+let nums: Vec<i32> = inputs.iter().filter_map(|s| s.parse().ok()).collect();
+assert_eq!(nums, [1, 3]);
+
+let opts = [Some(1), None, Some(3)];
+let values: Vec<i32> = opts.into_iter().flatten().collect();
+assert_eq!(values, [1, 3]);
+```
+
+`filter_map(|s| s.parse().ok())` はエラーを黙って捨てる。失敗を見逃してはいけない場合は、次の方法を使う。
+
+#### 1つでも失敗したら全体を失敗にする
+
+`collect` の行き先を `Result<Vec<_>, _>` や `Option<Vec<_>>` にする。最初の失敗で打ち切られる。
+
+```rust
+let ok: Result<Vec<i32>, _> = ["1", "2"].iter().map(|s| s.parse::<i32>()).collect();
+assert_eq!(ok, Ok(vec![1, 2]));
+
+let ng: Result<Vec<i32>, _> = ["1", "x"].iter().map(|s| s.parse::<i32>()).collect();
+assert!(ng.is_err());
+
+let all: Option<Vec<i32>> = [Some(1), None].into_iter().collect();
+assert_eq!(all, None);
+
+// 合計も同じ
+let total: Option<i32> = [Some(1), Some(2)].into_iter().sum();
+assert_eq!(total, Some(3));
+```
+
+#### 成功と失敗を分ける
+
+```rust
+let (oks, errs): (Vec<_>, Vec<_>) = ["1", "x", "3"]
+    .iter()
+    .map(|s| s.parse::<i32>())
+    .partition(|r| r.is_ok());
+
+let oks: Vec<i32> = oks.into_iter().flatten().collect(); // Result も flatten できる
+let errs: Vec<_> = errs.into_iter().filter_map(|r| r.err()).collect();
+
+assert_eq!(oks, [1, 3]);
+assert_eq!(errs.len(), 1);
+```
+
+### 使い分けの目安
+
+| やりたいこと | 書き方 |
+| --- | --- |
+| 呼び出し元に失敗を任せる | `?` |
+| 失敗なら代わりの値で続ける | `unwrap_or` / `unwrap_or_else` / `unwrap_or_default` |
+| 失敗なら早めに抜ける | `let else` |
+| 成功・失敗で別々の処理をする | `match` |
+| 成功のときだけ何かする | `if let` |
+| 中身を加工して次へ渡す | `map` / `and_then` |
+| 起きたらバグなので停止する | `expect` |
+
+`unwrap` / `expect` は「ここで失敗するならプログラムが間違っている」場面に限る。ユーザー入力、ファイル、通信のように、実行時の状況で失敗するものは `Result` で返す。
 
 ---
 
