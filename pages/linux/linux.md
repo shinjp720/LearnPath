@@ -90,7 +90,6 @@ apt が内部で使っている、.deb ファイルを直接扱うための低�
 <pre><code class="caution">dpkg -i は依存パッケージを自動で解決しない。ローカルの .deb をインストールする場合は sudo apt install ./ファイル.deb を使うと依存関係も解決してくれる。</code></pre>
 
 
-
 ---
 
 ## ファイル・ディレクトリ操作 <a id="file-management" data-name="ファイル管理"></a>
