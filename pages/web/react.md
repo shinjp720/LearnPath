@@ -75,6 +75,89 @@ React 17 以前の ReactDOM.render は、React 19 で削除された。</code></
 
 <pre><code class="caution">2025年12月に、React Server Components の重大な脆弱性が公表され、修正版がリリースされている。フレームワークを使う場合も含めて、React と関連パッケージは最新のパッチバージョンに更新しておく。</code></pre>
 
+### 最小構成で理解する
+
+テンプレートを使わずに手で作ると、React が画面を表示するまでの流れが分かる。必要なファイルは、次の3つ。
+
+```
+minimal-react/
+├─ package.json   ... 使うパッケージとコマンド
+├─ index.html     ... React を取り付ける要素 (root)
+└─ main.jsx       ... コンポーネントと、その描画
+```
+
+**package.json**
+
+```json
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "vite": "^8.0.0"
+  }
+}
+```
+
+**index.html**
+
+```html
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <title>minimal-react</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/main.jsx"></script>
+  </body>
+</html>
+```
+
+**main.jsx**
+
+```jsx
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+function App() {
+  const [count, setCount] = useState(0); // state: 画面が覚えておく値
+
+  return (
+    <button onClick={() => setCount(count + 1)}>
+      {count} 回クリックした
+    </button>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+3つのファイルがあるフォルダで、次を実行し、表示された URL をブラウザで開く。
+
+```
+npm install
+npm run dev
+```
+
+画面の表示と更新は、次の順に進む。
+
+1. ブラウザが index.html を読み込み、`script` タグから main.jsx を実行する。
+2. `createRoot` が root の要素に React を取り付け、`render` が App を描画する。
+3. ボタンをクリックすると、`setCount` が state を更新する。
+4. React が App を呼び直し、変わった部分 (ボタンの文字) だけを DOM に反映する。
+
+<pre><code class="tips">JSX の変換は Vite が行うため、この構成は設定ファイルがなくても動く。編集した内容を state を保ったまま反映する機能 (Fast Refresh) が必要な場合は、@vitejs/plugin-react を追加する (Vite のテンプレートには最初から入っている)。
+この例は短くするために StrictMode とファイル分割を省いている。実際のアプリでは、上の「エントリポイント」の形にする。</code></pre>
+
 ---
 
 ## JSX <a id="jsx" data-name="JSX"></a>

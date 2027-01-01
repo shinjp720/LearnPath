@@ -1,0 +1,11 @@
+# Jekyll build output and cache
+_site/
+.jekyll-cache/
+.sass-cache/
+
+# Bundler local settings and installed gems
+.bundle/
+vendor/bundle/
+
+# Ruby build artifacts
+*.gem
